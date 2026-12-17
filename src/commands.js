@@ -2,7 +2,7 @@ import { number, check, Problem } from './state.js';
 import { commandNames } from './catalog.js';
 import { snapshot, trackedTasks } from './planfix.js';
 import { accessLink } from './http.js';
-import { asCode, byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
+import { byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
@@ -84,11 +84,6 @@ export async function command(update,call,app) {
       '\n\nСервер · <code>'+app.origin+'</code>',parse_mode:'HTML',
       ...keyboard([[copy('Скопировать код',code)],[button('Заменить код','rotate')]])});
   };
-  const file=key=>{
-    const {id,params}=state.retestRequest(user,key);
-    const {meta}=store.get(id);
-    return sendMarkdown(call,chat,meta,retest(store,meta,params).text);
-  };
   try {
     let cmd,args;
     if(q) {
@@ -108,10 +103,10 @@ export async function command(update,call,app) {
       args=rest;
       if(cmd==='start' && dm) {
         if(!paired) return showCode(false);
-        if(args[0]?.startsWith('md_')) return await file(args[0].slice(3));
+
         if(args[0]==='retest') return send(picker(app,'retest'));
         if(args[0]!=='demo') return send({text:'Привет! QA Kit подключён.\n\n/sync — обновить релиз или задачу\n/sync_task — обновить только задачу\n/retest — подготовить запрос на ретест\n/user_id и /chat_id — показать ID\n\nПопробуй /retest 901 или в любом чате @'+
-          app.username+' /retest 901\n\nСервер · '+app.origin,
+          app.username+' 901\n\nСервер · '+app.origin,
           ...keyboard([[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','rotate')]])});
         cmd='retest';
         args=['901'];
@@ -121,8 +116,8 @@ export async function command(update,call,app) {
     if(cmd==='user_id'||cmd==='chat_id') {
       return send({text:(cmd==='user_id'?'ID пользователя':'ID чата')+' · <code>'+(cmd==='user_id'?user:chat)+'</code>',parse_mode:'HTML'});
     }
-    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь набери @'+app.username+' /retest.'});
-    if(q && cmd==='file') return await file(args[0]);
+    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь укажи номер задачи после @'+app.username+'.'});
+
     if(q && cmd==='page' && numbered.includes(args[0]) && /^\d{1,7}$/.test(args[1])) {
       return call('editMessageText',{chat_id:chat,message_id:msg.message_id,...picker(app,args[0],Number(args[1]))});
     }
@@ -135,15 +130,10 @@ export async function command(update,call,app) {
     }
     const params=options(args);
     const meta=byTask(store,id);
-    const {text}=retest(store,meta,params);
+    const file=retest(store,meta,params);
     const url=accessLink(app,user,meta.id);
     const link=app.origin.startsWith('https://')?{text:'Открыть отчёт',url}:copy('Скопировать ссылку',url);
-    if(text.length>4096) {
-      await sendMarkdown(call,chat,meta,text);
-      return send({text:'Полный запрос на ретест №'+id+' в файле Markdown.',...keyboard([[link]])});
-    }
-    const key=state.retestFile(user,{id:meta.id,params});
-    return send({...asCode(text),...keyboard([[button('Скачать .md','file:'+key),link]])});
+    return await sendMarkdown(call,app,user,file,{markup:{inline_keyboard:[[link]]}});
   } catch(e) {
     if(e instanceof Problem) return send({text:e.message});
     throw e;

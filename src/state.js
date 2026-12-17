@@ -117,15 +117,6 @@ export function createState(root, owner, clock = Date.now) {
       save({ ...data, devices: data.devices.filter(d => d.user !== user), pending:data.pending.filter(d=>d.user!==user) });
       for (const [hash, v] of volatile) if (v.user === user) volatile.delete(hash);
     },
-    retestFile(user,request) {
-      check(registered(user),'Подключи QA Kit через /start.',403);
-      return issue('retest',user,3600000,{request});
-    },
-    retestRequest(user,key) {
-      const entry=lookup('retest',key);
-      check(registered(user) && entry.user===user,'Открой /retest в своём чате.',403);
-      return entry.request;
-    },
     ticket(user, report) {
       check(registered(user), 'Сначала подключи QA Kit.', 403);
       return issue('open', user, 5 * 60_000, { report });

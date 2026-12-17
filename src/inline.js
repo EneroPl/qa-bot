@@ -1,42 +1,53 @@
-import { asCode, candidates, options, retest } from './retest.js';
+import { byTask, options, retest, sendMarkdown } from './retest.js';
+import { Problem } from './state.js';
 
-function results(query,answer,app) {
-  const {state,store}=app;
+export async function inlineRetest(query,call,app,current=()=>true) {
+  const answer={inline_query_id:query.id,is_personal:true,cache_time:0,results:[],next_offset:''};
   const user=query.from?.id;
-  if(!Number.isSafeInteger(user) || !state.registered(user)) {
-    answer.button={text:'Подключить QA Kit',start_parameter:'connect'};
-    return;
-  }
-  if(!/^(0|[1-9]\d{0,6})?$/.test(query.offset)) return;
-  const input=query.query.trim().replace(/^\/?retest(?:\s+|$)/i,'');
-  const [raw,...args]=input.split(/\s+/);
-  if(!/^[№#]?\d*$/.test(raw)) return;
-  const number=raw.replace(/^[№#]/,'');
-  const params=options(args);
-  let rows=candidates(store).filter(item=>item.task.startsWith(number));
-  if(rows.some(item=>item.task===number)) rows=rows.filter(item=>item.task===number);
-  const offset=Number(query.offset);
-  for(const meta of rows.slice(offset,offset+8)) {
-    const {text,brief}=retest(store,meta,params);
-    const long=text.length>4096;
-    const prompt=asCode(long?brief:text);
-    if(long && rows.length===1) {
-      const key=state.retestFile(user,{id:meta.id,params});
-      answer.button={text:'Открыть полный .md в личном чате',start_parameter:'md_'+key};
+  // Never offer a task picker or redirect to the bot while arguments are being typed.
+  if(Number.isSafeInteger(user) && app.state.registered(user) && !query.offset) {
+    const input=query.query.trimStart().replace(/^\/?retest\s+/i,'');
+    const [raw,...args]=input.split(/\s+/);
+    if(/^[№#]?[1-9]\d{0,9}$/.test(raw) && !args.includes('')) {
+      try {
+        const params=options(args);
+        const meta=byTask(app.store,raw.replace(/^[№#]/,''));
+        const file=retest(app.store,meta,params);
+        const id=await sendMarkdown(call,app,user,file,{temporary:true});
+        if(id && current() && app.state.registered(user)) {
+          answer.results.push({
+            type:'document',id:file.id,document_file_id:id,title:file.filename,
+            description:meta.title,
+          });
+        }
+      } catch(e) {
+        if(!(e instanceof Problem)) console.warn('Не удалось подготовить файл inline-ретеста.',e.code);
+      }
     }
-    answer.results.push({
-      type:'article',id:meta.id,title:'№'+meta.task+' · '+meta.title,
-      description:[meta.tag,'Багов — '+meta.bugs,long?'Краткий запрос для QA Kit':'Запрос на ретест'].join(' · '),
-      input_message_content:{message_text:prompt.text,entities:prompt.entities,link_preview_options:{is_disabled:true}},
-    });
   }
-  if(rows.length>offset+8) answer.next_offset=String(offset+8);
+  return call('answerInlineQuery',answer);
 }
 
-export function inlineRetest(query,call,app) {
-  const answer={inline_query_id:query.id,is_personal:true,cache_time:0,results:[],next_offset:''};
-  try { results(query,answer,app); }
-  catch { answer.results=[]; }
-  if(!answer.results.length && !answer.button) answer.button={text:'Выбрать задачу для ретеста',start_parameter:'retest'};
-  return call('answerInlineQuery',answer);
+// Polling must keep reading keystrokes while we wait for a complete request.
+export function inlineQueue(call,app,signal,delay=500) {
+  const latest=new Map();
+  signal.addEventListener('abort',()=>{
+    for(const timer of latest.values()) clearTimeout(timer);
+    latest.clear();
+  },{once:true});
+  return query=>{
+    const user=query.from?.id;
+    clearTimeout(latest.get(user));
+    const current=()=>latest.get(user)===timer;
+    const timer=setTimeout(async()=>{
+      try {
+        await inlineRetest(query,call,app,current);
+      } catch(e) {
+        if(!signal.aborted && e.code!==400) console.warn('Telegram не принял inline-ответ.',e.code);
+      } finally {
+        if(current()) latest.delete(user);
+      }
+    },delay);
+    latest.set(user,timer);
+  };
 }

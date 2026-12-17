@@ -21,15 +21,28 @@ async function setup(t) {
   state.exchange(state.pair(user,user));
   const send=async update=>{
     const calls=[];
-    await handle(update,(method,body)=>calls.push({method,body}),app);
+    await handle(update,(method,body)=>{
+      calls.push({method,body});
+      if(method==='sendDocument') {
+        const chat={type:'private',id:Number(body.get('chat_id'))};
+        return {chat,message_id:17,document:{file_id:'stored-'+body.get('document').name}};
+      }
+    },app);
     return calls;
   };
   const query=async (query,uid=user,chat_type='group')=>{
     const calls=await send({inline_query:{id:'42',from:{id:uid},chat_type,query,offset:''}});
-    assert.deepEqual(calls.map(c=>c.method),['answerInlineQuery']);
-    assert.equal(calls[0].body.is_personal,true);
-    assert.equal(calls[0].body.cache_time,0);
-    return calls[0].body;
+    if(calls.length>1) {
+      assert.deepEqual(calls.map(c=>c.method),['sendDocument','deleteMessage','answerInlineQuery']);
+      assert.equal(calls[0].body.get('disable_notification'),'true');
+      assert.equal(calls[0].body.get('chat_id'),String(uid));
+      assert.deepEqual(calls[1].body,{chat_id:uid,message_id:17});
+    }
+    const answer=calls.at(-1).body;
+    assert.equal(answer.is_personal,true);
+    assert.equal(answer.cache_time,0);
+    assert.equal(answer.button,undefined);
+    return answer;
   };
   const say=async(text,uid=user)=>{
     const message={chat:{id:uid,type:'private'},from:{id:uid},text,message_id:1};
@@ -51,20 +64,25 @@ test('Учебный отчёт изолирован от рабочей баз�
   const [{body:list}]=await say('/retest');
   assert.match(list.reply_markup.inline_keyboard[0][0].text,/Учебная/);
   const [,message]=await say(list.reply_markup.inline_keyboard[0][0].callback_data);
-  const [doc,link]=message.body.reply_markup.inline_keyboard[0];
+  assert.equal(message.method,'sendDocument');
+  assert.equal(message.body.get('disable_notification'),null);
+  const [link]=JSON.parse(message.body.get('reply_markup')).inline_keyboard[0];
   const opened=app.state.enter(new URL(link.url).hash.slice(1));
   assert.equal(opened.report,id);
   assert.equal(app.state.session(opened.session),user);
-  const [,file]=await say(doc.callback_data);
-  assert.equal(file.method,'sendDocument');
-  assert.equal(await file.body.get('document').text(),message.body.text+'\n');
-  assert.match(message.body.text,/\.png/);
-  assert.match(message.body.text,/\.webm/);
+  const file=message.body.get('document');
+  assert.equal(file.name,'retest-901.md');
+  assert.match(await file.text(),/\.png/);
+  assert.match(await file.text(),/\.webm/);
 });
 
 test('Только номер не дополняется целью, выбранные платформы и окружения работают независимо',async t=>{
   const {say}=await setup(t);
-  const md=async arg=>(await say('/retest 901 '+arg))[0].body.text;
+  const md=async arg=>{
+    const calls=await say('/retest 901 '+arg);
+    assert.deepEqual(calls.map(c=>c.method),['sendDocument']);
+    return calls[0].body.get('document').text();
+  };
   const base=await md('');
   assert.match(base,/Баг B-01/);
   assert.match(base,/Баг B-02/);
@@ -89,7 +107,7 @@ test('Только номер не дополняется целью, выбра
 test('Ссылка на пример требует привязки. Синхронизация примера не затрагивает Planfix', async t=>{
   const {app,say}=await setup(t);
   assert.match((await say('/start demo',owner))[0].body.text,/подключишь QA Kit/);
-  assert.equal((await say('/start demo'))[0].body.text,(await say('/retest 901'))[0].body.text);
+  assert.equal(await (await say('/start demo'))[0].body.get('document').text(),await (await say('/retest 901'))[0].body.get('document').text());
   app.state.exchange(app.state.pair(owner,owner));
   let calls=0;
   app.sync=scheduler(app.state,()=>{ calls++; });
@@ -99,22 +117,46 @@ test('Ссылка на пример требует привязки. Синхр
   assert.equal(calls,0);
 });
 
-test('В любой чат отправляется тот же Markdown. До привязки нет исключения для владельца',async t=>{
-  const {query,say,user,app}=await setup(t);
-  assert.equal((await query('901',owner)).results.length,0);
-  const input='/retest 901 ios canary custom bug/QA-44';
-  const regular=(await say(input))[0].body;
-  assert.match(regular.text,/iPhone/);
-  for(const kind of ['sender','private','group','supergroup','channel']) {
-    const result=await query(input,user,kind);
-    assert.equal(result.results.length,1);
-    assert.equal(result.results[0].input_message_content.message_text,regular.text);
+test('Никаких подсказок или перенаправления в личку по мере ввода',async t=>{
+  const {query,app,user}=await setup(t);
+  for(const q of ['', '9','90','901 ','901 i','901 ios de','901 ios custom','/retest','901 bad','999']) {
+    const answer=await query(q);
+    assert.deepEqual(answer.results,[]);
   }
-  assert.equal((await query('retest 90')).results.length,1);
-  assert.equal((await query('901')).results.length,1);
-  assert.equal((await query('/retest 901 ios custom')).results.length,0);
+  assert.equal((await query('901',owner)).results.length,0);
   app.state.revoke(user);
   assert.equal((await query('901')).results.length,0);
+});
+
+test('901 ios develop выдаёт один .md без замены на текст, с параметрами и повторным использованием файла',async t=>{
+  const {query,say,user,app}=await setup(t);
+  const input='901 ios develop';
+  const first=await query(input);
+  assert.equal(first.results.length,1);
+  const result=first.results[0];
+  assert.equal(result.title,'retest-901-ios-develop.md');
+  assert.equal(result.document_file_id,'stored-'+result.title);
+  assert.equal(result.type,'document');
+  assert(!('input_message_content' in result));
+  assert(result.id.length<=64);
+  for(const kind of ['sender','private','group','supergroup','channel']) {
+    const actions=[];
+    await handle({inline_query:{id:'test',from:{id:user},query:'/retest '+input,offset:'',chat_type:kind}},
+      (method,body)=>actions.push({method,body}),app);
+    assert.deepEqual(actions.map(c=>c.method),['answerInlineQuery']);
+    assert.deepEqual(actions[0].body.results,[result]);
+  }
+  const [doc]=await say('/retest '+input);
+  const file=doc.body.get('document');
+  assert.equal(file.name,result.title);
+  const text=await file.text();
+  assert.match(text,/iPhone/);
+  assert.match(text,/Фронтенд — develop/);
+  assert.doesNotMatch(text,/Бэкенд —|375 px|D-01|Q-01/);
+  const second=(await query('retest 901 ios canary custom api/QA-44')).results[0];
+  assert.notEqual(second.id,result.id);
+  assert.equal(second.title,'retest-901-ios-canary-back-custom-api-QA-44.md');
+  app.state.revoke(user);
   assert.match((await say('/retest 901'))[0].body.text,/подключи QA Kit/);
 });
 
@@ -128,29 +170,65 @@ test('Большой ретест выдаётся файлом без поте�
   assert.equal(doc.method,'sendDocument');
   assert.match(await doc.body.get('document').text(),/КОНЕЦ/);
   const inline=await query('retest 902');
-  assert(inline.results[0].input_message_content.message_text.length<=4096);
-  const start='/start '+inline.button.start_parameter;
-  app.state.exchange(app.state.pair(owner,owner));
-  assert.equal((await say(start,owner))[0].method,'sendMessage');
-  assert.equal((await say(start))[0].method,'sendDocument');
+  assert.equal(inline.results[0].type,'document');
+  assert.equal(inline.results[0].document_file_id,'stored-retest-902.md');
+  assert.equal(inline.results[0].input_message_content,undefined);
   await app.store.save(user,'retest-test-002',{...facts,issues:[],questions:['Почему?']});
   assert.equal((await query('902')).results.length,0);
   assert.match((await say('/retest 902'))[0].body.text,/нет актуального отчёта/);
 });
 
-test('Опрос слушает inline_query и подтверждает обработку запроса',async t=>{
+test('Ошибки Telegram не раскрывают текст ретеста и не затрагивают посторонние сообщения',async t=>{
+  const {app,user}=await setup(t);
+  const update={inline_query:{id:'x',from:{id:user},query:'901 pc',offset:''}};
+  const calls=[];
+  const mock=async(method,payload)=>{
+    calls.push(method);
+    if(method==='sendDocument' && calls.length===1) throw Object.assign(Error(),{code:403});
+    if(method==='sendDocument') return {chat:{type:'private',id:user+1},message_id:2,document:{file_id:'doc'}};
+    return payload;
+  };
+  const first=await handle(update,mock,app);
+  assert.deepEqual(first.results,[]);
+  assert.equal(first.button,undefined);
+  const second=await handle(update,mock,app);
+  assert.equal(second.results[0].document_file_id,'doc');
+  assert.deepEqual(calls,['sendDocument','answerInlineQuery','sendDocument','answerInlineQuery']);
+});
+
+test('При быстром вводе получаем единственный файл с последними параметрами',async t=>{
   const {app,user}=await setup(t);
   const controller=new AbortController();
-  const answers=[];
+  const methods=[];
+  const done=Promise.withResolvers();
+  const ops=['901','901 ios','901 ios de','901 ios develop'];
   await poll(async(method,params)=>{
-    if(method!=='getUpdates') return answers.push([method,params]);
+    if(method==='sendDocument'){
+      methods.push(method);
+      assert.equal(params.get('document').name,'retest-901-ios-develop.md');
+      return {message_id:5,chat:{id:user,type:'private'},document:{file_id:'doc'}};
+    }
+    if(method==='deleteMessage'){
+      methods.push(method);
+      assert.deepEqual(params,{chat_id:user,message_id:5});
+      return true;
+    }
+    if(method==='answerInlineQuery'){
+      methods.push(method);
+      done.resolve(params);
+      return;
+    }
     assert.deepEqual(params.allowed_updates,['message','callback_query','inline_query']);
-    if(params.offset===0) return [{update_id:8,inline_query:{id:'123',from:{id:user},query:'901',offset:''}}];
-    assert.equal(params.offset,9);
+    if(params.offset===0) return ops.map((query,i)=>({
+      update_id:i+8,inline_query:{id:String(i),from:{id:user},query,offset:''}
+    }));
+    assert.equal(params.offset,12);
+    await done.promise;
     controller.abort();
     return [];
   },controller.signal,app);
-  assert.equal(answers.length,1);
-  assert.equal(answers[0][0],'answerInlineQuery');
-  assert.match(answers[0][1].results[0].input_message_content.message_text,/Баг B-01/);
+  assert.deepEqual(methods,['sendDocument','deleteMessage','answerInlineQuery']);
+  const answer=await done.promise;
+  assert.equal(answer.inline_query_id,'3');
+  assert.equal(answer.results[0].document_file_id,'doc');
 });

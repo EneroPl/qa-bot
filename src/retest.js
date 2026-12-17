@@ -1,11 +1,10 @@
 import { join } from 'node:path';
-import { read, check, number } from './state.js';
+import { read, check, number, digest } from './state.js';
 import { kitDevices } from './devices.js';
 
 export const usage='/retest 901 android custom feature/inbox stage';
 const example='Пример команды — '+usage;
 const clip = text => text.replace(/\s+/g,' ').trim();
-export const asCode=text=>({text,entities:[{type:'pre',offset:0,length:text.length,language:'markdown'}]});
 
 export function options(args) {
   const tokens=[...args];
@@ -84,14 +83,43 @@ export function retest(store,meta,params) {
   }
   const result='Для каждого бага укажи шаги, ожидаемый и фактический результат, вердикт. Если проверка заблокирована, укажи причину. Публикуй только с разрешения.';
   const text=[...common,...blocks,result].join('\n\n');
-  const brief=[...common,'Полный текст получи через python qa.py bot document '+meta.id+
-    ' templates.json. Используй только шаблоны багов'+(device?' для '+device:'')+'.',result].join('\n\n');
-  return {text,brief};
+  const env=value=>value?.replace(/^ветка /,'custom-').replace(/[^\p{L}\p{N}._-]+/gu,'-');
+  const parts=['retest',meta.task,device,env(frontend),backend && 'back-'+env(backend)].filter(Boolean);
+  let name=parts.join('-');
+  if(Buffer.byteLength(name)>150) name=[...name].slice(0,42).join('')+'-'+digest(name).slice(0,10);
+  const filename=name+'.md';
+  return {filename,text:text+'\n',id:digest(filename+'\0'+text)};
 }
 
-export function sendMarkdown(call,chat,meta,text) {
+// Inline documents must already exist on Telegram. Cache only Telegram file IDs.
+const cacheByBot=new WeakMap();
+function cacheFor(app) {
+  if(!cacheByBot.has(app)) cacheByBot.set(app,new Map());
+  return cacheByBot.get(app);
+}
+
+export async function sendMarkdown(call,app,user,file,{temporary=false,markup}={}) {
+  const cache=cacheFor(app);
+  if(temporary && cache.has(file.id)) return cache.get(file.id);
   const form=new FormData();
-  form.set('chat_id',String(chat));
-  form.set('document',new Blob([text+'\n'],{type:'text/markdown;charset=utf-8'}),'retest-'+meta.task+'.md');
-  return call('sendDocument',form);
+  form.set('chat_id',String(user));
+  form.set('document',new Blob([file.text],{type:'text/markdown;charset=utf-8'}),file.filename);
+  form.set('disable_content_type_detection','true');
+  if(temporary) form.set('disable_notification','true');
+  else if(markup) form.set('reply_markup',JSON.stringify(markup));
+  const sent=await call('sendDocument',form);
+  const id=sent.document?.file_id;
+  if(id) {
+    cache.set(file.id,id);
+    if(cache.size>512) cache.delete(cache.keys().next().value);
+  }
+  // Only remove this bot's own temporary upload in the requester's private chat.
+  if(temporary && sent.chat?.type==='private' && sent.chat.id===user && sent.message_id>0) {
+    try {
+      await call('deleteMessage',{chat_id:user,message_id:sent.message_id});
+    } catch {
+      console.warn('Не удалось убрать временную копию файла ретеста.');
+    }
+  }
+  return id;
 }

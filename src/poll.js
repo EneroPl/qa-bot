@@ -1,11 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { handle } from './menu.js';
+import { inlineQueue } from './inline.js';
 
 export async function poll(call, signal, app) {
   if (app) app.lastPoll = 0;
   let offset = 0;
   const allowed_updates = ['message', 'callback_query'];
   if (app) allowed_updates.push('inline_query');
+  const enqueue=app && inlineQueue(call,app,signal);
   let backoff = 1;
   let connected = false;
   while (!signal.aborted) {
@@ -21,7 +23,8 @@ export async function poll(call, signal, app) {
       for (const update of updates) {
         if (signal.aborted) return;
         try {
-          await handle(update, call, app);
+          if(update.inline_query && enqueue) enqueue(update.inline_query);
+          else await handle(update, call, app);
         } catch (error) {
           // A stale button or a blocked chat must not hold up the next user.
           if (![400, 403].includes(error.code)) throw error;
