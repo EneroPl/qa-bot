@@ -1,0 +1,38 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { handle } from './menu.js';
+
+export async function poll(call, signal, app) {
+  let offset = 0;
+  let backoff = 1;
+  let connected = false;
+  while (!signal.aborted) {
+    try {
+      const updates = await call('getUpdates', {
+        offset, timeout: 25, allowed_updates: ['message', 'callback_query'],
+      });
+      if (!connected) {
+        console.log('Telegram подтвердил получение обновлений.');
+        connected = true;
+      }
+      for (const update of updates) {
+        if (signal.aborted) return;
+        try {
+          await handle(update, call, app);
+        } catch (error) {
+          // A stale button or a blocked chat must not hold up the next user.
+          if (![400, 403].includes(error.code)) throw error;
+          console.warn(error.message);
+        }
+        offset = update.update_id + 1;
+      }
+      backoff = 1;
+    } catch (error) {
+      if (signal.aborted) return;
+      if ([401, 403, 404, 409].includes(error.code)) throw error;
+      const seconds = Math.max(backoff, error.retryAfter || 0);
+      console.warn(`${error.message}. Повтор через ${seconds} с.`);
+      await sleep(seconds * 1000, undefined, { signal });
+      backoff = Math.min(30, backoff * 2);
+    }
+  }
+}

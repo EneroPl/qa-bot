@@ -1,0 +1,113 @@
+import { randomBytes, createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export class Problem extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+export function check(ok, message, status = 422) {
+  if (!ok) throw new Problem(status, message);
+}
+
+export function number(value) {
+  check(['number','string'].includes(typeof value) && /^[1-9]\d{0,9}$/.test(String(value)), 'Укажи числовой ID Planfix.');
+  return String(value);
+}
+
+export const digest = data => createHash('sha256').update(data).digest('hex');
+export const secret = () => randomBytes(24).toString('base64url');
+
+export function read(file, fallback) {
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback;
+}
+
+// Small metadata only. A crash must not leave a half-written registry.
+export function write(file, value) {
+  const temp = file + '.new';
+  writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
+  renameSync(temp, file);
+}
+
+export function createState(root, owner, clock = Date.now) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const file = join(root, 'state.json');
+  let data = read(file, { devices: [], releases: [] });
+  const volatile = new Map();
+  const save = next => {
+    write(file, next);
+    data = next;
+  };
+  function issue(kind, user, ttl, extra = {}) {
+    const now = clock();
+    for (const [hash, entry] of volatile) {
+      if (entry.until <= now || (kind === 'pair' && entry.kind === kind && entry.user === user)) {
+        volatile.delete(hash);
+      }
+    }
+    check(volatile.size < 10000, 'Слишком много сессий. Попробуй позже.', 429);
+    const key = secret();
+    volatile.set(digest(key), { user, kind, until: now + ttl, ...extra });
+    return key;
+  }
+  function lookup(kind, key, consume = false) {
+    const hash = digest(String(key ?? ''));
+    const entry = volatile.get(hash);
+    check(entry?.kind === kind && entry.until > clock(), 'Код истёк или недействителен.', 401);
+    if (consume) volatile.delete(hash);
+    return entry;
+  }
+  function registered(user) {
+    return data.devices.some(d => d.user === user && d.until > clock());
+  }
+  return {
+    root, registered,
+    isOwner: user => String(user) === owner,
+    releases: () => [...data.releases],
+    track(user, value, enable) {
+      check(String(user) === owner, 'Релизами управляет владелец.', 403);
+      const id = number(value);
+      const ids = new Set(data.releases);
+      if (enable) ids.add(id); else ids.delete(id);
+      save({ ...data, releases: [...ids] });
+    },
+    pair(user, chat) {
+      check(Number.isSafeInteger(user) && user > 0 && chat === user, 'Нужен личный чат.', 403);
+      return issue('pair', user, 5 * 60_000, { chat });
+    },
+    exchange(code) {
+      const { user, chat } = lookup('pair', code, true);
+      const token = 'qa_' + secret();
+      const devices = data.devices.filter(d => d.until > clock() && d.user !== user);
+      // One active QA Kit per account. Re-pairing also invalidates browser sessions.
+      for (const [hash, v] of volatile) if (v.user === user) volatile.delete(hash);
+      devices.push({ user, chat, hash: digest(token), until: clock() + 90 * 86400000 });
+      save({ ...data, devices });
+      return token;
+    },
+    authenticate(token) {
+      const hash = digest(token);
+      const device = data.devices.find(d => d.hash === hash && d.until > clock());
+      check(device && device.chat === device.user, 'Подключи QA Kit через бота.', 401);
+      return device.user;
+    },
+    revoke(user) {
+      save({ ...data, devices: data.devices.filter(d => d.user !== user) });
+      for (const [hash, v] of volatile) if (v.user === user) volatile.delete(hash);
+    },
+    ticket(user, report) {
+      check(registered(user), 'Сначала подключи QA Kit.', 403);
+      return issue('open', user, 5 * 60_000, { report });
+    },
+    enter(ticket) {
+      const { user, report } = lookup('open', ticket, true);
+      check(registered(user), 'Доступ отозван.', 401);
+      return { report, session: issue('session', user, 8 * 3600_000) };
+    },
+    session(key) {
+      const { user } = lookup('session', key);
+      check(registered(user), 'Доступ отозван.', 401);
+      return user;
+    },
+  };
+}

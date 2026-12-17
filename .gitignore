@@ -1,0 +1,17 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.dpapi
+*.log
+.run/
+coverage/
+data/
+*.local.json
+*.key
+*.pem
+*.pfx
+*.env
+*.tar
+*.tar.gz
+*.zip

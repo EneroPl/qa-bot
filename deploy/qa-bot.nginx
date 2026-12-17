@@ -1,0 +1,37 @@
+# Include inside the existing HTTPS server. QA Hub owns /, /healthz and
+# session-based traffic on both shared collection endpoints.
+location ~ ^/api/(reports|releases)$ {
+    error_page 418 = @qa_bot;
+    if ($http_authorization ~ "^Bearer qa_") { return 418; }
+    include /opt/qa-hub/deploy/upstream.inc;
+}
+
+location ~ "^/(?:qa-bot/healthz|open(?:\.js)?|report\.(?:css|js)|r/[a-f0-9]{32}/.*|api/(?:pair|session|requests/[\w-]+|reports/[a-f0-9]{32}(?:/.*)?))$" {
+    error_page 418 = @qa_bot;
+    return 418;
+}
+
+location @qa_bot {
+    if ($server_port != 443) { return 404; }
+    access_log off;
+    client_max_body_size 64m;
+    client_body_timeout 90s;
+    proxy_pass http://127.0.0.1:18981;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Connection "";
+    proxy_pass_request_headers off;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Content-Type $content_type;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Idempotency-Key $http_idempotency_key;
+    proxy_set_header Range $http_range;
+    set $qa_bot_cookie "";
+    if ($http_cookie ~ "(?:^|;\s*)(__Secure-qabot=[a-zA-Z0-9_-]{32})(?:;|$)") {
+        set $qa_bot_cookie $1;
+    }
+    proxy_set_header Cookie $qa_bot_cookie;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 95s;
+}

@@ -1,0 +1,35 @@
+[Unit]
+Description=QA Bot and report API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=qabot
+Group=qabot
+WorkingDirectory=/opt/qa-bot/current
+EnvironmentFile=/etc/qa-bot/production.env
+EnvironmentFile=/opt/qa-bot/current/revision.env
+Environment=QA_DATA=/var/lib/qa-bot QA_PORT=18981 NODE_ENV=production
+ExecStart=/opt/qa-bot/node/bin/node src/index.js
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=45s
+StateDirectory=qa-bot
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+RestrictSUIDSGID=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=1G
+TasksMax=48
+
+[Install]
+WantedBy=multi-user.target

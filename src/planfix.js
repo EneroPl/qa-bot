@@ -1,0 +1,203 @@
+import https from 'node:https';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { check, number, read, write } from './state.js';
+
+const field = 153044;
+const bug = /^\[?\s*(?:bug|баг|дефект)(?=[\s:._\]-]|$)/i;
+const test = /^\[?\s*(?:тест(?:ирование|ы)?|ретест|qa|test(?:ing)?|retest)(?=[\s:._\]-]|$)/i;
+export const isClosed = status => /^(?:в архиве|архив(?:ная|ный)?|archived?|(?:заверш[её]н|выполнен)(?:а|о|ы|ный|ная|ное)?|finished|completed|done)$/i
+  .test(String(status).trim().replace(/\s+/g,' '));
+const interval = 15 * 60_000;
+const label = v => {
+  check(typeof v === 'string' && v.trim(), 'Неполный снимок Planfix.', 502);
+  return v.trim().slice(0, 600);
+};
+export const snapshot = (state, id) => read(join(state.root, number(id), 'release.json'), null);
+
+export function branches(root, rows, tag) {
+  const children = new Map(), seen = new Set([String(root)]);
+  for (const row of rows) {
+    const id = number(row.id), parent = number(row.parent?.id ?? row.parent);
+    check(!seen.has(id), 'Повтор в дереве Planfix.', 502);
+    seen.add(id);
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push({
+      id, parent, name: label(row.name), status: label(row.status?.name),
+      ...(bug.test(row.name) && { description: String(row.description ?? '').replace(/<(br|p|li|div)\b[^>]*>/gi, '\n')
+        .replace(/<[^>]*>/g, '').trim().slice(0, 16000) }),
+    });
+  }
+  const tests = [], bugs = [];
+  let visited = 1;
+  for (const child of children.get(String(root)) ?? []) {
+    visited++;
+    const nested = [...(children.get(child.id) ?? [])];
+    for (const node of nested) nested.push(...(children.get(node.id) ?? []));
+    visited += nested.length;
+    const found = nested.filter(n => bug.test(n.name));
+    if (bug.test(child.name)) continue;
+    const named = test.test(child.name) || child.name.match(/^\d+(?=[\s:]|$)/)?.[0] === tag.split('.')[1];
+    if (named || found.length) {
+      tests.push({ ...child, detectedBy: named ? 'name' : 'bugs' });
+      bugs.push(...found.map(b => ({ ...b, test: child.id })));
+    }
+  }
+  check(visited === seen.size, 'В дереве есть неподтверждённые связи.', 502);
+  return { tests, bugs };
+}
+
+export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_SOCKET }) {
+  check(/^https:\/\/[a-z0-9-]+\.planfix\.(ru|com)\/?$/i.test(QA_PLANFIX_ORIGIN) && QA_PLANFIX_TOKEN,
+    'Нужны QA_PLANFIX_ORIGIN и QA_PLANFIX_TOKEN.', 503);
+  const hostname = new URL(QA_PLANFIX_ORIGIN).hostname;
+  let next = 0;
+  return async (id, offset) => {
+    await wait(Math.max(0, next - Date.now()));
+    next = Date.now() + 1100;
+    const tree = offset !== undefined;
+    const body = tree ? JSON.stringify({
+      fields: 'id,name,parent,status,description', offset, pageSize: 100,
+      filters: [{ type: 307, operator: 'equal', value: Number(number(id)) }],
+    }) : undefined;
+    // Only these two read operations. No redirects or user-provided API paths.
+    const response = await new Promise((resolve, reject) => {
+      const req = https.request({
+        hostname, servername: hostname, socketPath: QA_PLANFIX_SOCKET || undefined,
+        method: tree ? 'POST' : 'GET',
+        path: tree ? '/rest/task/list' : '/rest/task/' + number(id) + '?fields=id,name,status,' + field,
+        headers: { Authorization: 'Bearer ' + QA_PLANFIX_TOKEN, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(20000),
+      }, resolve);
+      req.on('error', reject);
+      req.end(body);
+    });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response) {
+      size += chunk.length;
+      check(size <= 4 * 1024 * 1024, 'Слишком большой ответ Planfix.', 502);
+      chunks.push(chunk);
+    }
+    check(response.statusCode !== 429 && !(Number(response.headers['x-ratelimit-remaining']) <= 250),
+      'Квота Planfix на исходе.', 429);
+    check(response.statusCode === 200, 'Planfix HTTP ' + response.statusCode, 502);
+    const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    check(result.result === 'success', 'Planfix не подтвердил запрос.', 502);
+    return tree ? result.tasks : result.task;
+  };
+}
+
+export async function pull(id, request) {
+  const release = await request(id);
+  check(number(release?.id) === id, 'Не совпал ID релиза.', 502);
+  const tag = label(release.name).match(/^(?:релиз|release)?\s*v?\s*(\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][\w.-]{1,32})?)(?:(?:\s*,\s*|\s+)на\s+проде\s+с\s+\d{1,2}[./-]\d{1,2}[./-]\d{4}(?:\s+(?:в\s+)?\d{1,2}:\d{2}(?::\d{2})?)?)?$/i);
+  const members = release.customFieldData?.find(f => f.field?.id === field);
+  check(tag && members?.field?.type === 17 && Array.isArray(members.value),
+    'Нет версии или списка задач в поле 153044.', 502);
+  const result = { id, tag: 'v' + tag[1], status: label(release.status?.name), tasks: [] };
+  const seen = new Set([id]);
+  for (const member of members.value) {
+    const task = number(member.id);
+    check(!seen.has(task), 'Повтор задачи в составе релиза.', 502);
+    seen.add(task);
+    const rows = [];
+    for (;;) {
+      const page = await request(task, rows.length);
+      check(Array.isArray(page) && page.length <= 100 && rows.length < 5000, 'Неполное дерево задач.', 502);
+      rows.push(...page);
+      if (page.length < 100) break;
+    }
+    result.tasks.push({ id: task, name: label(member.name), ...branches(task, rows, result.tag) });
+  }
+  return { ...result, updated: new Date().toISOString() };
+}
+
+function persist(state,release) {
+  const root = join(state.root,release.id);
+  mkdirSync(root, {recursive:true});
+  for (const task of release.tasks) {
+    const path = join(root,task.id);
+    mkdirSync(task.bugs.length ? join(path,'qa') : path, {recursive:true});
+  }
+  write(join(root,'release.json'),release);
+}
+
+export function scheduler(state, request, clock=Date.now) {
+  const jobs = new Map();
+  const retryAfter = new Map();
+  let tail = Promise.resolve();
+  function enqueue(key, work) {
+    if (jobs.has(key)) return jobs.get(key);
+    const job = tail.then(work).finally(()=>jobs.delete(key));
+    tail = job.catch(()=>{});
+    jobs.set(key,job);
+    return job;
+  }
+  function add(user, value) {
+    check(state.isOwner(user),'Релизами управляет владелец.',403);
+    const id = number(value);
+    return enqueue('add:'+id,async ()=>{
+      if (state.releases().includes(id) && snapshot(state,id)) return snapshot(state,id);
+      const release = await pull(id,request);
+      persist(state,release);
+      state.track(user,id,true);
+      return release;
+    });
+  }
+  async function refresh(id) {
+    check(state.releases().includes(id),'Релиз не добавлен.',404);
+    const release = await pull(id,request);
+    check(state.releases().includes(id),'Релиз снят с обновления.',404);
+    persist(state,release);
+    retryAfter.delete(id);
+    return release;
+  }
+  function refreshOne(user,value) {
+    check(state.isOwner(user),'Релизами управляет владелец.',403);
+    const id = number(value);
+    return enqueue('manual:'+id,()=>refresh(id));
+  }
+  let quotaPause = 0;
+  function due(id) {
+    const data = snapshot(state,id);
+    if (isClosed(data?.status)) return Infinity;
+    return Math.max((Date.parse(data?.updated)||0)+interval,retryAfter.get(id)||0,quotaPause);
+  }
+  function runScheduled() {
+    return enqueue('auto',async()=>{
+      const summary=[];
+      for (const id of state.releases()) {
+        if (due(id)>clock()) continue;
+        try {
+          const release = await refresh(id);
+          summary.push({id,count:release.tasks.length});
+        } catch (error) {
+          summary.push({id,error:error.status||502});
+          retryAfter.set(id,clock()+interval);
+          if (error.status===429) {
+            quotaPause=clock()+interval;
+            break;
+          }
+        }
+      }
+      return summary;
+    });
+  }
+  function start() {
+    let timer,stopped=false;
+    const tick = async () => {
+      let delay=interval;
+      try {
+        const result=await runScheduled();
+        if (result.length) console.log('Planfix',result);
+        for (const id of state.releases()) delay=Math.min(delay,due(id)-clock());
+      } catch { console.error('Не удалось обновить релизы.'); }
+      if (!stopped) timer=setTimeout(tick,Math.max(delay,1000));
+    };
+    void tick();
+    return ()=>{stopped=true;clearTimeout(timer);};
+  }
+  return { runScheduled, refreshOne, start, add };
+}

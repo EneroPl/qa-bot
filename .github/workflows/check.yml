@@ -1,0 +1,53 @@
+name: QA Bot
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm test
+      - name: Verify shared nginx routes on loopback
+        run: |
+          if ! command -v nginx >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends nginx
+          fi
+          node scripts/check-proxy.js
+
+  connectivity:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.QA_BOT_HOST != '' && vars.QA_BOT_HOSTKEY_SHA256 != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    env:
+      QA_HOST: ${{ vars.QA_BOT_HOST }}
+      EXPECTED: ${{ vars.QA_BOT_HOSTKEY_SHA256 }}
+    steps:
+      - name: Check VPS HTTPS and pinned SSH host key without signing in
+        run: |
+          set -eu
+          [[ "$QA_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "::add-mask::$QA_HOST"
+          curl --silent --show-error --max-time 10 -o /dev/null -w "HTTPS 443 status %{http_code}\n" "https://$QA_HOST/healthz"
+          if ! ssh-keyscan -T 10 -t ed25519 "$QA_HOST" > "$RUNNER_TEMP/vps.pub" 2>/dev/null; then
+            echo "::error::SSH port 22 did not return a host key."
+            exit 1
+          fi
+          actual=$(ssh-keygen -lf "$RUNNER_TEMP/vps.pub" | awk '{print $2}')
+          test "$actual" = "$EXPECTED" || { echo "::error::SSH host key mismatch"; exit 1; }
+          echo "SSH port 22 returned the expected Ed25519 host key."

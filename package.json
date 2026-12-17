@@ -1,0 +1,20 @@
+{
+  "name": "yg-qa-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/index.js",
+    "demo": "node scripts/demo.js",
+    "demo:html": "node scripts/export-demo.js",
+    "kit": "node scripts/kit.js",
+    "up": "powershell.exe -NoProfile -File scripts/local.ps1 start",
+    "status": "powershell.exe -NoProfile -File scripts/local.ps1 status",
+    "down": "powershell.exe -NoProfile -File scripts/local.ps1 stop",
+    "check": "node src/index.js --check",
+    "token": "powershell.exe -NoProfile -File scripts/save-token.ps1",
+    "connect": "powershell.exe -NoProfile -File scripts/connect.ps1",
+    "test": "node --test"
+  }
+}

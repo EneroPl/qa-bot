@@ -1,0 +1,109 @@
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { check, digest, read } from './state.js';
+import { snapshot } from './planfix.js';
+import { normalize, prepare } from './report.js';
+import { render } from './render.js';
+
+export const mediaTypes = { png:'image/png', jpg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', webm:'video/webm' };
+export function mediaFile(bytes) {
+  check(bytes.length > 12 && bytes.length <= 32 * 1024 * 1024, 'Размер файла должен быть до 32 МиБ.', 413);
+  const signature = bytes.toString('hex', 0, 12);
+  const type = signature.startsWith('89504e470d0a1a0a') ? 'png'
+    : signature.startsWith('ffd8ff') ? 'jpg'
+    : /^47494638(37|39)61/.test(signature) ? 'gif'
+    : /^52494646.{8}57454250/.test(signature) ? 'webp'
+    : /^.{8}66747970/.test(signature) ? 'mp4'
+    : signature.startsWith('1a45dfa3') ? 'webm' : null;
+  check(type, 'Допустимы PNG, JPEG, GIF, WebP, MP4 и WebM.', 415);
+  return { name: digest(bytes) + '.' + type, mime: mediaTypes[type], bytes };
+}
+
+function resolve(state, input) {
+  const candidates = [];
+  for (const rid of state.releases()) {
+    const release = snapshot(state, rid);
+    if (!release || (input.release && ![rid,release.tag].includes(String(input.release)))) continue;
+    for (const task of release.tasks) {
+      if (input.task != null ? String(input.task) === task.id :
+        typeof input.title === 'string' && task.name.trim().toLowerCase() === input.title.trim().toLowerCase()) {
+        candidates.push({ task, release });
+      }
+    }
+  }
+  check(candidates.length === 1, 'Укажи точные ID задачи и релиза из загруженного списка.', 409);
+  return candidates[0];
+}
+
+const dirs = (path, pattern) => !existsSync(path) ? [] :
+  readdirSync(path, { withFileTypes: true }).filter(e => e.isDirectory() && pattern.test(e.name)).map(e => e.name);
+
+export function store(state) {
+  const reports = new Map(), pending = new Map();
+  const digits = /^[1-9]\d{0,9}$/;
+  for (const rid of dirs(state.root, digits)) {
+    for (const task of dirs(join(state.root,rid), digits)) {
+      const qa = join(state.root, rid, task, 'qa');
+      for (const id of dirs(qa, /^[a-f0-9]{32}$/)) {
+        const dir = join(qa, id);
+        const meta = read(join(dir,'meta.json'));
+        if (meta?.id === id) reports.set(id, { dir, meta });
+      }
+    }
+  }
+  function list() {
+    return [...reports.values()].map(({meta}) => meta).sort((a,b) => b.date.localeCompare(a.date));
+  }
+  function get(id) {
+    check(reports.has(id), 'Отчёт не найден.', 404);
+    return reports.get(id);
+  }
+  function requestId(user, key) {
+    check(typeof key === 'string' && /^[\w-]{12,100}$/.test(key), 'Нужен Idempotency-Key от 12 до 100 символов.');
+    return digest(user + ':' + key).slice(0,32);
+  }
+  async function publish(id, fingerprint, input, files) {
+    const { task, release } = resolve(state, input);
+    const report = normalize(input, task, release, id, files);
+    const compiled = prepare(report);
+    const page = render(report, compiled.sections);
+    const meta = { id, fingerprint, rid: release.id, task: task.id, title: task.name, tag: release.tag,
+      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length };
+    const parent = join(state.root, release.id, task.id, 'qa');
+    const dir = join(parent, id);
+    await mkdir(parent, { recursive: true });
+    const tmp = await mkdtemp(join(parent, '.writing-'));
+    try {
+      await mkdir(join(tmp, 'media'));
+      for (const [name,bytes] of new Map([...files.values()].map(f => [f.name, f.bytes]))) {
+        await writeFile(join(tmp,'media',name), bytes);
+      }
+      for (const [name,body] of Object.entries({
+        'meta.json': meta, 'source.json': input, 'report.json': report, 'templates.json': compiled.templates,
+        'report.md': compiled.markdown, 'index.html': page,
+      })) await writeFile(join(tmp, name), typeof body === 'string' ? body : JSON.stringify(body));
+      await rename(tmp, dir);
+      reports.set(id, { dir, meta });
+      return id;
+    } catch (e) {
+      await rm(tmp, { recursive: true, force: true });
+      throw e;
+    }
+  }
+  function save(user, key, input, files = new Map()) {
+    check(input && typeof input === 'object' && !Array.isArray(input), 'Нужен объект отчёта.');
+    const attachments = [...files].map(([name, f]) => [name, f.name]).sort();
+    const fingerprint = digest(JSON.stringify([input,attachments]));
+    const id = requestId(user, key || fingerprint);
+    const previous = reports.get(id)?.meta ?? pending.get(id);
+    if (previous) {
+      check(previous.fingerprint === fingerprint, 'Ключ уже использован для другого отчёта.', 409);
+      return previous.job ?? Promise.resolve(id);
+    }
+    const job = publish(id, fingerprint, input, files).finally(() => pending.delete(id));
+    pending.set(id, { fingerprint, job });
+    return job;
+  }
+  return { list, get, save, receipt: (user,key) => get(requestId(user,key)).meta.id };
+}
