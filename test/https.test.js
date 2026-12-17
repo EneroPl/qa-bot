@@ -26,6 +26,10 @@ test('Публичная проверка QA Bot, привязка и досту
     req.end(body&&JSON.stringify(body));
   });
   assert.deepEqual((await request('/qa-bot/healthz')).body,{ok:true,service:'qa-bot',revision:app.revision});
+  for(const [lastPoll,ready] of [[0,false],[Date.now(),true],[Date.now()-95000,false]]){
+    app.lastPoll=lastPoll;
+    assert.equal((await request('/qa-bot/healthz')).body.telegram,ready);
+  }
   assert.equal((await request('/qa-bot/healthz',null,{host:'untrusted.invalid'})).code,403);
   const code=state.pair(123,123);
   assert.equal((await request('/api/pair',{code},{origin:'https://untrusted.invalid'})).code,403);

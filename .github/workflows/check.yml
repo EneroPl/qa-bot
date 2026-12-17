@@ -22,6 +22,11 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm test
+      - name: Check deployment safeguards
+        run: |
+          python3 -B deploy/test_rollout.py
+          sh -n deploy/install-rollout.sh
+          sh -n deploy/trigger.sh
       - name: Verify shared nginx routes on loopback
         run: |
           if ! command -v nginx >/dev/null; then
@@ -30,20 +35,24 @@ jobs:
           fi
           node scripts/check-proxy.js
 
-  connectivity:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.QA_BOT_HOST != '' && vars.QA_BOT_HOSTKEY_SHA256 != ''
+  deploy:
+    needs: test
+    if: github.repository == 'EneroPl/qa-bot' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    environment: production
+    concurrency:
+      group: qa-bot-production
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 12
     env:
       QA_HOST: ${{ vars.QA_BOT_HOST }}
       EXPECTED: ${{ vars.QA_BOT_HOSTKEY_SHA256 }}
     steps:
-      - name: Check VPS HTTPS and pinned SSH host key without signing in
+      - name: Verify pinned VPS host key
         run: |
-          set -eu
+          set -euo pipefail
           [[ "$QA_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "::add-mask::$QA_HOST"
-          curl --silent --show-error --max-time 10 -o /dev/null -w "HTTPS 443 status %{http_code}\n" "https://$QA_HOST/healthz"
           if ! ssh-keyscan -T 10 -t ed25519 "$QA_HOST" > "$RUNNER_TEMP/vps.pub" 2>/dev/null; then
             echo "::error::SSH port 22 did not return a host key."
             exit 1
@@ -51,3 +60,36 @@ jobs:
           actual=$(ssh-keygen -lf "$RUNNER_TEMP/vps.pub" | awk '{print $2}')
           test "$actual" = "$EXPECTED" || { echo "::error::SSH host key mismatch"; exit 1; }
           echo "SSH port 22 returned the expected Ed25519 host key."
+      - name: Activate tested main on VPS
+        id: rollout
+        env:
+          SSH_KEY: ${{ secrets.QA_BOT_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          test -n "$SSH_KEY"
+          printf '%s\n' "$SSH_KEY" > "$key"
+          unset SSH_KEY
+          result=$(ssh -F /dev/null -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/vps.pub" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=6 \
+            "qabotdeploy@$QA_HOST" "deploy $GITHUB_SHA")
+          case "$result" in
+            activated|current) echo "verify=true" >> "$GITHUB_OUTPUT";;
+            superseded) echo "A newer main exists, skipping stale revision.";;
+            *) echo "::error::Unexpected deployment result."; exit 1;;
+          esac
+      - name: Verify HTTPS revision, Telegram polling and access control
+        if: steps.rollout.outputs.verify == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 12 --retry 2 "https://$QA_HOST/qa-bot/healthz" |
+            jq -e --arg sha "$GITHUB_SHA" '.ok == true and .service == "qa-bot" and .revision == $sha and .telegram == true'
+          for path in releases reports; do
+            status=$(curl -sS --max-time 12 --retry 2 -o /dev/null -w '%{http_code}' \
+              -H 'Authorization: Bearer qa_invalid' "https://$QA_HOST/api/$path")
+            test "$status" = 401
+          done

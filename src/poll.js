@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { handle } from './menu.js';
 
 export async function poll(call, signal, app) {
+  if (app) app.lastPoll = 0;
   let offset = 0;
   let backoff = 1;
   let connected = false;
@@ -10,6 +11,7 @@ export async function poll(call, signal, app) {
       const updates = await call('getUpdates', {
         offset, timeout: 25, allowed_updates: ['message', 'callback_query'],
       });
+      if (app) app.lastPoll = Date.now();
       if (!connected) {
         console.log('Telegram подтвердил получение обновлений.');
         connected = true;

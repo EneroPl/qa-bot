@@ -78,6 +78,18 @@ test('conflicting polling instance exits instead of fighting', async () => {
   await assert.rejects(poll(async () => { throw failure; }, new AbortController().signal), failure);
 });
 
+test('readiness waits for a successful Telegram poll', async () => {
+  const controller = new AbortController();
+  const app = {};
+  const started = Date.now();
+  await poll(async () => {
+    assert.equal(app.lastPoll,0);
+    controller.abort();
+    return [];
+  }, controller.signal, app);
+  assert.ok(app.lastPoll >= started);
+});
+
 test('Telegram transport conceals the request URL and propagates rate limits', async () => {
   const signal = new AbortController().signal;
   const fail = telegram('sample', signal, async url => { throw new Error(url); });

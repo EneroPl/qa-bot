@@ -99,7 +99,10 @@ export function httpServer(app) {
     if (!get && req.headers.origin) check(req.headers.origin === origin, 'Неверный источник.',403);
     const path = req.url.split('?')[0];
     if (get && path === '/healthz') return send({ ok:true });
-    if (get && path === '/qa-bot/healthz') return send({ok:true, service:'qa-bot', revision:app.revision});
+    if (get && path === '/qa-bot/healthz') {
+      const telegram = app.lastPoll === undefined ? undefined : Date.now() - app.lastPoll < 90000;
+      return send({ok:true, service:'qa-bot', revision:app.revision, telegram});
+    }
     if (get && path === '/favicon.ico') { res.writeHead(204); return res.end(); }
     if (get && app.demo && (path === '/' || (/^\/r\/[a-f0-9]{32}\/$/.test(path) && path !== '/r/' + app.demo.id + '/'))) {
       res.writeHead(302,{Location:'/r/' + app.demo.id + '/'});
