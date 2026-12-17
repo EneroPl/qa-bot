@@ -4,12 +4,14 @@ import { handle } from './menu.js';
 export async function poll(call, signal, app) {
   if (app) app.lastPoll = 0;
   let offset = 0;
+  const allowed_updates = ['message', 'callback_query'];
+  if (app) allowed_updates.push('inline_query');
   let backoff = 1;
   let connected = false;
   while (!signal.aborted) {
     try {
       const updates = await call('getUpdates', {
-        offset, timeout: 25, allowed_updates: ['message', 'callback_query'],
+        offset, timeout: 25, allowed_updates,
       });
       if (app) app.lastPoll = Date.now();
       if (!connected) {

@@ -24,6 +24,7 @@ export function commandsFor(owner) {
 
 export function helpFor(owner) {
   const rows = commandsFor(owner).map(c=>'/'+c.command+' — '+c.description);
+  rows.push('\nЧтобы отправить название задачи в любой чат, набери @qa_yg_hub_bot, пробел и номер или часть названия. Выбери задачу в подсказках.');
   if (owner) rows.push('\nМожно сразу указать номер релиза, например /sync 12345.');
   return rows.join('\n');
 }

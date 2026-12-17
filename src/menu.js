@@ -1,4 +1,5 @@
 import { command } from './commands.js';
+import { inlineTasks } from './inline.js';
 
 const menu = {
   text: '🦊 Привет! Я помогаю с тестированием.\n\nПроверь связь со мной или открой пример теста.',
@@ -27,6 +28,7 @@ const example = {
 };
 
 export async function handle(update, call, app) {
+  if (update.inline_query && app) return inlineTasks(update.inline_query,call,app.state);
   if (await command(update, call, app)) return;
   const { message, callback_query: query } = update;
   if (message?.chat.type === 'private' && /^\/(start|menu|help)(?:@\w+)?(?:\s|$)/i.test(message.text ?? '')) {
