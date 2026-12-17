@@ -57,13 +57,13 @@ async function run() {
     await page.screenshot({path:offline ? '.run/offline.png' : '.run/media.png'});
     const png = page.waitForEvent('download');
     await $('#assets figure:has(img) a[download]').click();
-    assert.deepEqual(fs.readFileSync(await (await png).path()),fs.readFileSync('demo/inbox.png'));
+    assert.deepEqual(fs.readFileSync(await (await png).path()),fs.readFileSync('src/demo/inbox.png'));
     await $('#assets video').evaluate(async el=>{el.muted=true; await el.play(); el.pause()});
     assert(await $('#assets video').evaluate(el=>el.videoWidth>0));
     const download = page.waitForEvent('download');
     await $('#assets figure:has(video) a[download]').click();
     const file = await download;
-    assert.deepEqual(fs.readFileSync(await file.path()),fs.readFileSync('demo/invite.webm'));
+    assert.deepEqual(fs.readFileSync(await file.path()),fs.readFileSync('src/demo/invite.webm'));
     await $('#assets [data-picture]').click();
     await $('#toast').filter({hasText:'Изображение скопировано'}).waitFor();
     assert.deepEqual(await page.evaluate(async()=>{

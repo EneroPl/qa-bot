@@ -1,4 +1,4 @@
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -33,6 +33,16 @@ export function createState(root, owner, clock = Date.now) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = join(root, 'state.json');
   let data = read(file, { devices: [], releases: [] });
+  const pairingKey = join(root,'.pairing-key');
+  if (!existsSync(pairingKey)) {
+    check(!data.pending?.length, 'Для восстановления кодов нужен исходный ключ привязки.');
+    writeFileSync(pairingKey,randomBytes(32),{mode:0o600,flag:'wx'});
+  }
+  const key = readFileSync(pairingKey);
+  check(key.length===32,'Повреждён ключ привязки.');
+  const pairCode = ({user,chat,nonce}) =>
+    createHmac('sha256',key).update(JSON.stringify([user,chat,nonce])).digest().subarray(0,24).toString('base64url');
+  data.pending ??= [];
   const volatile = new Map();
   const save = next => {
     write(file, next);
@@ -41,7 +51,7 @@ export function createState(root, owner, clock = Date.now) {
   function issue(kind, user, ttl, extra = {}) {
     const now = clock();
     for (const [hash, entry] of volatile) {
-      if (entry.until <= now || (kind === 'pair' && entry.kind === kind && entry.user === user)) {
+      if (entry.until <= now) {
         volatile.delete(hash);
       }
     }
@@ -58,10 +68,11 @@ export function createState(root, owner, clock = Date.now) {
     return entry;
   }
   function registered(user) {
-    return data.devices.some(d => d.user === user && d.until > clock());
+    return data.devices.some(d => d.user === user && d.chat === user && d.until > clock());
   }
   return {
     root, registered,
+    deviceUsers: () => [...new Set([Number(owner),...data.devices.map(d=>d.user)])],
     isOwner: user => String(user) === owner,
     releases: () => [...data.releases],
     track(user, value, enable) {
@@ -71,18 +82,29 @@ export function createState(root, owner, clock = Date.now) {
       if (enable) ids.add(id); else ids.delete(id);
       save({ ...data, releases: [...ids] });
     },
-    pair(user, chat) {
+    pair(user, chat, rotate=false) {
       check(Number.isSafeInteger(user) && user > 0 && chat === user, 'Нужен личный чат.', 403);
-      return issue('pair', user, 5 * 60_000, { chat });
+      const existing = data.pending.find(d=>d.user===user);
+      if (existing && !rotate) return pairCode(existing);
+      const entry = { user,chat,nonce:secret() };
+      const code = pairCode(entry);
+      const pending = data.pending.filter(d=>d.user!==user);
+      pending.push({...entry,hash:digest(code)});
+      save({...data,pending});
+      return code;
     },
     exchange(code) {
-      const { user, chat } = lookup('pair', code, true);
+      check(typeof code==='string' && /^[\w-]{32}$/.test(code),'Неверный код. Открой /start.',401);
+      const hash = digest(code);
+      const entry = data.pending.find(d=>d.hash===hash);
+      check(entry && entry.user===entry.chat && pairCode(entry)===code,'Код недействителен или уже использован. Открой /start.',401);
+      const {user,chat} = entry;
       const token = 'qa_' + secret();
-      const devices = data.devices.filter(d => d.until > clock() && d.user !== user);
+      const devices = data.devices.filter(d => d.user !== user);
       // One active QA Kit per account. Re-pairing also invalidates browser sessions.
       for (const [hash, v] of volatile) if (v.user === user) volatile.delete(hash);
       devices.push({ user, chat, hash: digest(token), until: clock() + 90 * 86400000 });
-      save({ ...data, devices });
+      save({ ...data, devices, pending:data.pending.filter(d=>d.user!==user) });
       return token;
     },
     authenticate(token) {
@@ -92,8 +114,17 @@ export function createState(root, owner, clock = Date.now) {
       return device.user;
     },
     revoke(user) {
-      save({ ...data, devices: data.devices.filter(d => d.user !== user) });
+      save({ ...data, devices: data.devices.filter(d => d.user !== user), pending:data.pending.filter(d=>d.user!==user) });
       for (const [hash, v] of volatile) if (v.user === user) volatile.delete(hash);
+    },
+    retestFile(user,request) {
+      check(registered(user),'Подключи QA Kit через /start.',403);
+      return issue('retest',user,3600000,{request});
+    },
+    retestRequest(user,key) {
+      const entry=lookup('retest',key);
+      check(registered(user) && entry.user===user,'Открой /retest в своём чате.',403);
+      return entry.request;
     },
     ticket(user, report) {
       check(registered(user), 'Сначала подключи QA Kit.', 403);

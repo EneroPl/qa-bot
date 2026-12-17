@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, digest, read } from './state.js';
 import { snapshot } from './planfix.js';
@@ -52,8 +52,9 @@ export function store(state) {
       }
     }
   }
-  function list() {
-    return [...reports.values()].map(({meta}) => meta).sort((a,b) => b.date.localeCompare(a.date));
+  function list(withSample=false) {
+    return [...reports.values()].map(({meta}) => meta).filter(m=>withSample || !m.sample)
+      .sort((a,b) => Number(!!a.sample)-Number(!!b.sample) || b.date.localeCompare(a.date));
   }
   function get(id) {
     check(reports.has(id), 'Отчёт не найден.', 404);
@@ -63,13 +64,13 @@ export function store(state) {
     check(typeof key === 'string' && /^[\w-]{12,100}$/.test(key), 'Нужен Idempotency-Key от 12 до 100 символов.');
     return digest(user + ':' + key).slice(0,32);
   }
-  async function publish(id, fingerprint, input, files) {
-    const { task, release } = resolve(state, input);
+  async function publish(id, fingerprint, input, files, sample) {
+    const { task, release } = sample ?? resolve(state, input);
     const report = normalize(input, task, release, id, files);
     const compiled = prepare(report);
     const page = render(report, compiled.sections);
     const meta = { id, fingerprint, rid: release.id, task: task.id, title: task.name, tag: release.tag,
-      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length };
+      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length, ...(sample && {sample:true}) };
     const parent = join(state.root, release.id, task.id, 'qa');
     const dir = join(parent, id);
     await mkdir(parent, { recursive: true });
@@ -105,5 +106,20 @@ export function store(state) {
     pending.set(id, { fingerprint, job });
     return job;
   }
-  return { list, get, save, receipt: (user,key) => get(requestId(user,key)).meta.id };
+  async function ensureSample() {
+    const asset=name=>new URL('./demo/'+name,import.meta.url);
+    const input=read(asset('report.json'));
+    const files=new Map(['inbox.png','invite.webm'].map(name=>[name,mediaFile(readFileSync(asset(name)))]));
+    const fingerprint=digest(JSON.stringify(['sample-v1',input,...[...files.values()].map(f=>f.name)]));
+    const id=fingerprint.slice(0,32);
+    const sample={task:{id:'901',name:'Учебная задача · Уведомления о встречах'},release:{id:'sample',tag:'Учебный пример'}};
+    const dir=join(state.root,'sample','901','qa',id);
+    const meta=read(join(dir,'meta.json'));
+    if(meta?.sample && meta.id===id) {
+      reports.set(id,{dir,meta});
+      return id;
+    }
+    return publish(id,fingerprint,input,files,sample);
+  }
+  return { list, get, save, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
 }

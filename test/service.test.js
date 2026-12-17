@@ -25,15 +25,20 @@ function temp(t) {
   return path;
 }
 
-test('Код доступен в личном чате, одноразовый, истекает и не хранится открытым', t=>{
+test('Код доступен в личном чате, одноразовый, бессрочный и не хранится открытым', t=>{
   const path = temp(t);
   let now = 100;
   const state = createState(path,String(owner),()=>now);
   assert.throws(()=>state.pair(user,owner),{status:403});
   assert.throws(()=>state.exchange('invented'),{status:401});
-  const expired = state.pair(user,user);
-  now += 300000;
-  assert.throws(()=>state.exchange(expired),{status:401});
+  const first = state.pair(user,user);
+  assert(!readFileSync(join(path,'state.json'),'utf8').includes(first));
+  now += 365 * 86400000;
+  const restarted=createState(path,String(owner),()=>now);
+  assert.equal(restarted.pair(user,user),first);
+  assert.equal(state.pair(user,user),first);
+  state.pair(user,user,true);
+  assert.throws(()=>state.exchange(first),{status:401});
   const code = state.pair(user,user);
   const token = state.exchange(code);
   assert.throws(()=>state.exchange(code),{status:401});
@@ -51,6 +56,7 @@ test('Код доступен в личном чате, одноразовый, 
 
 test('Только владелец меняет релизы. Баг обнаружен по дереву, плохой снимок не заменяет предыдущий', async t=>{
   const state = createState(temp(t),String(owner));
+  state.exchange(state.pair(owner,owner));
   assert.throws(()=>state.track(user,800,true),{status:403});
   assert.throws(()=>state.track(owner,'../800',true),{status:422});
   state.track(owner,800,true);
@@ -122,14 +128,15 @@ async function message(app,text) {
   return result;
 }
 async function pair(app) {
-  return (await message(app,'/pair')).reply_markup.inline_keyboard[0][0].copy_text.text;
+  return (await message(app,'/start')).reply_markup.inline_keyboard[0][0].copy_text.text;
 }
 test('Доступ к отчёту по одноразовой ссылке, ограничение браузерной сессии и отзыв', async t=>{
   const app = await local(t);
   const call = (path,options) => fetch(app.origin+path,options);
   const send = (path,input,headers={})=>call(path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(input)});
-  assert.match((await message(app,'/remove 800')).text,/владелец/);
-  assert.match((await message(app,'/reports')).text,/одноразовый код/);
+  const linked=[];
+  app.onPaired=user=>linked.push(user);
+  assert.match((await message(app,'/sync')).text,/подключи QA Kit/);
   assert.equal((await call('/api/reports')).status,401);
   const code = await pair(app);
   const {token} = await (await send('/api/pair',{code})).json();
@@ -140,7 +147,8 @@ test('Доступ к отчёту по одноразовой ссылке, о�
   const {id} = await response.json();
   const path = '/r/'+id+'/';
   assert.equal((await call(path)).status,401);
-  const url = (await message(app,'/reports')).reply_markup.inline_keyboard[0][0].copy_text.text;
+  assert.deepEqual(linked,[user]);
+  const url = (await send('/api/reports/'+id+'/open',{},auth).then(r=>r.json())).url;
   const ticket = new URL(url).hash.slice(1);
   const entry = await send('/api/session',{ticket});
   assert.equal((await entry.json()).path,path);
@@ -191,8 +199,8 @@ test('Клиент QA Kit передаёт JSON и бинарные вложен
   }
   const code = await pair(app);
   assert.match(await kit(['pair'],code+'\n'),/подключён/);
-  const data = readFileSync('demo/report.json');
-  const args = ['send','-','--media','demo','--key',key];
+  const data = readFileSync('src/demo/report.json');
+  const args = ['send','-','--media','src/demo','--key',key];
   const receipt = await kit(args,data);
   const {id} = JSON.parse(receipt);
   assert.match(id,/^[a-f0-9]{32}$/);
@@ -206,7 +214,7 @@ test('Клиент QA Kit передаёт JSON и бинарные вложен
   assert.equal(item.attachments[0].mime,'image/png');
   const target = join(config,'download.png');
   await kit(['media',id,item.attachments[0].name,target]);
-  assert.deepEqual(readFileSync(target),readFileSync('demo/inbox.png'));
+  assert.deepEqual(readFileSync(target),readFileSync('src/demo/inbox.png'));
   const token = app.state.exchange(app.state.pair(owner,owner));
   const base = app.origin+'/api/reports/'+id;
   const headers = {authorization:'Bearer '+token};
@@ -218,5 +226,5 @@ test('Клиент QA Kit передаёт JSON и бинарные вложен
   assert.equal((await fetch(url)).status,401);
   const video = await fetch(url,{headers:{...headers,range:'bytes=0-31'}});
   assert.equal(video.status,206);
-  assert.deepEqual(Buffer.from(await video.arrayBuffer()),readFileSync('demo/invite.webm').subarray(0,32));
+  assert.deepEqual(Buffer.from(await video.arrayBuffer()),readFileSync('src/demo/invite.webm').subarray(0,32));
 });

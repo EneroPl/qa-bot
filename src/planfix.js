@@ -53,7 +53,7 @@ export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_
     'Нужны QA_PLANFIX_ORIGIN и QA_PLANFIX_TOKEN.', 503);
   const hostname = new URL(QA_PLANFIX_ORIGIN).hostname;
   let next = 0;
-  return async (id, offset) => {
+  return async (id, offset, taskOnly=false) => {
     await wait(Math.max(0, next - Date.now()));
     next = Date.now() + 1100;
     const tree = offset !== undefined;
@@ -66,7 +66,7 @@ export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_
       const req = https.request({
         hostname, servername: hostname, socketPath: QA_PLANFIX_SOCKET || undefined,
         method: tree ? 'POST' : 'GET',
-        path: tree ? '/rest/task/list' : '/rest/task/' + number(id) + '?fields=id,name,status,' + field,
+        path: tree ? '/rest/task/list' : '/rest/task/' + number(id) + '?fields=id,name,status' + (taskOnly?'':','+field),
         headers: { Authorization: 'Bearer ' + QA_PLANFIX_TOKEN, 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(20000),
       }, resolve);
@@ -89,6 +89,28 @@ export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_
   };
 }
 
+async function descendants(id,request) {
+  const rows=[];
+  for (;;) {
+    const page = await request(id,rows.length);
+    check(Array.isArray(page) && page.length <= 100 && rows.length < 5000, 'Неполное дерево задач.', 502);
+    rows.push(...page);
+    if (page.length < 100) return rows;
+  }
+}
+
+export function trackedTasks(state) {
+  const tasks=new Map();
+  for(const rid of state.releases().reverse()) {
+    const release=snapshot(state,rid);
+    for(const task of release?.tasks??[]) {
+      if(!tasks.has(task.id)) tasks.set(task.id,{id:task.id,name:task.name,tags:[]});
+      tasks.get(task.id).tags.push(release.tag);
+    }
+  }
+  return [...tasks.values()];
+}
+
 export async function pull(id, request) {
   const release = await request(id);
   check(number(release?.id) === id, 'Не совпал ID релиза.', 502);
@@ -102,13 +124,7 @@ export async function pull(id, request) {
     const task = number(member.id);
     check(!seen.has(task), 'Повтор задачи в составе релиза.', 502);
     seen.add(task);
-    const rows = [];
-    for (;;) {
-      const page = await request(task, rows.length);
-      check(Array.isArray(page) && page.length <= 100 && rows.length < 5000, 'Неполное дерево задач.', 502);
-      rows.push(...page);
-      if (page.length < 100) break;
-    }
+    const rows = await descendants(task,request);
     result.tasks.push({ id: task, name: label(member.name), ...branches(task, rows, result.tag) });
   }
   return { ...result, updated: new Date().toISOString() };
@@ -150,14 +166,41 @@ export function scheduler(state, request, clock=Date.now) {
     check(state.releases().includes(id),'Релиз не добавлен.',404);
     const release = await pull(id,request);
     check(state.releases().includes(id),'Релиз снят с обновления.',404);
+    // The release field supplies member names, but not their individual statuses.
+    const previous=new Map(snapshot(state,id)?.tasks.map(t=>[t.id,t]));
+    for(const task of release.tasks) {
+      const saved=previous.get(task.id);
+      if(saved?.updated) Object.assign(task,{status:saved.status,updated:saved.updated});
+    }
     persist(state,release);
     retryAfter.delete(id);
     return release;
   }
   function refreshOne(user,value) {
-    check(state.isOwner(user),'Релизами управляет владелец.',403);
+    check(state.registered(user),'Подключи QA Kit через /start.',403);
     const id = number(value);
     return enqueue('manual:'+id,()=>refresh(id));
+  }
+  function refreshTask(user,value,tree=false) {
+    check(state.registered(user),'Подключи QA Kit через /start.',403);
+    const id=number(value);
+    return enqueue('task:'+id+':'+tree,async()=>{
+      const releases=state.releases().map(rid=>snapshot(state,rid))
+        .filter(r=>r?.tasks.some(t=>t.id===id));
+      check(releases.length,'Задача не найдена среди загруженных релизов.',404);
+      const item=await request(id,undefined,true);
+      check(number(item?.id)===id,'Не совпал номер задачи.',502);
+      const info={id,name:label(item.name),status:label(item.status?.name),updated:new Date().toISOString()};
+      const rows=tree ? await descendants(id,request) : null;
+      for(const release of releases) {
+        const task=release.tasks.find(t=>t.id===id);
+        Object.assign(task,info,tree ? branches(id,rows,release.tag) : {});
+      }
+      for(const release of releases) {
+        if(state.releases().includes(release.id)) persist(state,release);
+      }
+      return info;
+    });
   }
   let quotaPause = 0;
   function due(id) {
@@ -199,5 +242,5 @@ export function scheduler(state, request, clock=Date.now) {
     void tick();
     return ()=>{stopped=true;clearTimeout(timer);};
   }
-  return { runScheduled, refreshOne, start, add };
+  return { runScheduled, refreshOne, refreshTask, start, add };
 }

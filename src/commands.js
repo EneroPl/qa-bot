@@ -1,128 +1,151 @@
-import { check, number, Problem } from './state.js';
-import { button, home, views } from './views.js';
-import { commandNames, helpFor, ownerCommands } from './catalog.js';
+import { number, check, Problem } from './state.js';
+import { commandNames } from './catalog.js';
+import { snapshot, trackedTasks } from './planfix.js';
+import { accessLink } from './http.js';
+import { asCode, byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
 
-function releaseId(raw,app) {
-  const input = raw?.trim() || '';
-  if (/^\d+$/.test(input)) return number(input);
-  let url;
-  try { url = new URL(input); } catch {}
-  const id = url?.pathname.match(/^\/task\/([1-9]\d{0,9})\/?$/)?.[1];
-  check(id && url.origin===app.planfixOrigin && !url.username && !url.password,
-    'Пришли номер релиза или ссылку на задачу из своего Planfix.');
-  return id;
+const button=(text,key)=>({text,callback_data:'v2:'+key});
+const copy=(text,value)=>({text,copy_text:{text:value}});
+const keyboard=rows=>({reply_markup:{inline_keyboard:rows}});
+const clip=s=>[...s.replace(/\s+/g,' ')].slice(0,48).join('');
+const locked='Сначала подключи QA Kit. Открой /start в личном чате с ботом.';
+const numbered=['sync','sync_task','retest'];
+
+function picker(app,cmd,page=0) {
+  const rows=[], size=7;
+  let items,title;
+  if(cmd==='sync') {
+    items=app.state.releases().reverse().map(id=>{
+      const r=snapshot(app.state,id);
+      return {id,name:r ? r.tag+' · '+r.status : 'Релиз'};
+    });
+    title='Какой релиз обновить вместе с задачами?';
+  } else if(cmd==='sync_task') {
+    items=trackedTasks(app.state);
+    title='Какую задачу обновить без подзадач?';
+  } else {
+    items=candidates(app.store).map(r=>({id:r.task,name:r.title}));
+    title='Выбери задачу с отчётом и багами. Для своего окружения отправь команду, например\n'+usage;
+  }
+  if(!items.length) return {text:'Нет доступных '+(cmd==='sync'?'релизов.':'задач.')};
+  const pos=Math.min(page,Math.floor((items.length-1)/size));
+  for(const item of items.slice(pos*size,(pos+1)*size)){
+    rows.push([button('№'+item.id+' · '+clip(item.name),cmd+':'+item.id)]);
+  }
+  const nav=[];
+  if(pos) nav.push(button('‹ Назад','page:'+cmd+':'+(pos-1)));
+  if((pos+1)*size<items.length) nav.push(button('Ещё ›','page:'+cmd+':'+(pos+1)));
+  if(nav.length) rows.push(nav);
+  return {text:title,...keyboard(rows)};
 }
 
-const privateMessage = (user,text,rows) => ({
-  chat_id:user,text,link_preview_options:{is_disabled:true},
-  reply_markup:{inline_keyboard:rows},
-});
-const callbacks = /^(?:(?:reports|releases|pick-sync|pick-remove):\d{1,6}|r:\d{1,10}(?::\d{1,6})?|(?:sync|remove|confirm-remove):\d{1,10}|(?:t|history):\d{1,10}:\d{1,10}(?::\d{1,6})?|b:\d{1,10}:\d{1,10}:\d{1,10}|confirm-revoke)$/;
-
-export async function command(update, call, app) {
-  const q = update.callback_query;
-  const msg = q?.message ?? update.message;
-  const user = q?.from?.id ?? msg?.from?.id;
-  if (msg?.chat?.type !== 'private' || !Number.isSafeInteger(user) || user !== msg.chat.id) return false;
-  const input = (msg.text ?? '').trim();
-  const [raw,...args] = input.split(/\s+/);
-  const action = q?.data ?? '';
-  let [cmd,a,b,c] = q ? action.split(':') : [raw.startsWith('/') ? raw.slice(1).split('@')[0].toLowerCase() : '',args[0]];
-  const send = (text,rows=[])=>call('sendMessage',{...privateMessage(user,text,rows),protect_content:true});
-  if (cmd === 'id' && !q) { await send('Твой Telegram ID — '+user); return true; }
-  if (!app) return false;
-  const {state,sync} = app;
-  const owner = state.isOwner(user);
-  if (owner && !q && !cmd && input && app.expectReleaseUntil>Date.now()) {
-    cmd='add';
-    a=input;
-  }
-  if (q) {
-    if (!commandNames.has(action) && !callbacks.test(action)) return false;
-    await call('answerCallbackQuery',{callback_query_id:q.id});
-  } else if (!commandNames.has(cmd)) return false;
-  if (owner) app.expectReleaseUntil = 0;
-
-  const show = (text,rows=[home]) => q ?
-    call('editMessageText',{...privateMessage(user,text,rows),message_id:msg.message_id}) : send(text,rows);
-  const view = views(app,user,show);
-  const paired = state.registered(user);
-  const run = async () => {
-    if (ownerCommands.has(cmd) || cmd==='confirm-remove' || cmd.startsWith('pick-')) check(owner,'Релизами управляет владелец.',403);
-    if (['releases','r','t','b'].includes(cmd)) check(owner || paired,'Сначала введи одноразовый код в QA Kit.',403);
-    switch (cmd) {
-      case 'help': return show(helpFor(owner));
-      case 'pick-sync': return view.choose('sync',a);
-      case 'pick-remove': return view.choose('remove',a);
-      case 'pair': {
-        const code = state.pair(user,user);
-        return show('Подключение QA Kit\n\nQA_KIT_ORIGIN='+app.origin+
-          '\n\nВведи код в защищённом поле команды python qa.py bot pair. Код одноразовый и действует 5 минут.\n\n'+code+
-          (paired?'\n\nПосле подключения прежний ключ перестанет работать.':'')+
-          '\n\nНе отправляй код в чат или отчёт.',
-          [[{text:'Скопировать код',copy_text:{text:code}}],[{text:'Скопировать адрес',copy_text:{text:app.origin}}],
-            [button('Проверить подключение','device')],home]);
-      }
-      case 'device': return view.device();
-      case 'revoke':
-        return show('Отключить QA Kit и закрыть браузерные сеансы?',[[button('Отключить','confirm-revoke'),button('Отмена','device')]]);
-      case 'confirm-revoke':
-        state.revoke(user);
-        return show('Доступ отозван.',[[button('Подключить QA Kit','pair')],home]);
-      case 'reports': return view.reports(q?a:0);
-      case 'history': return view.reports(c,a,b);
-      case 'releases': return view.releases(q?a:0);
-      case 'r': return view.release(a,b);
-      case 't': return view.task(a,b,c);
-      case 'b': return view.bug(a,b,c);
-      case 'remove': {
-        if (!a) return view.choose('remove');
-        const id = releaseId(a,app);
-        check(state.releases().includes(id),'Такого релиза нет в списке.');
-        return show('Снять релиз №'+id+' с обновления? Он исчезнет из списка. Сохранённые отчёты останутся в разделе «Отчёты».',
-          [[button('Снять с обновления','confirm-remove:'+id)],[button('Отмена','releases')]]);
-      }
-      case 'confirm-remove':
-        state.track(user,a,false);
-        return view.releases(0,'Релиз №'+a+' снят с обновления.');
-      case 'add':
-      case 'sync': {
-        check(sync,'Чтение Planfix не настроено.',503);
-        const add = cmd==='add';
-        if(add && !a) {
-          app.expectReleaseUntil=Date.now()+5*60000;
-          return show('Добавление релиза\n\nПришли номер задачи релиза или ссылку на неё в Planfix. Жду ответ 5 минут.',[[button('Отмена','releases')]]);
-        }
-        if (!a) return view.choose('sync');
-        check(q || args.length<=1,'Укажи только один релиз.');
-        const id = releaseId(a,app);
-        if (!add) check(state.releases().includes(id),'Релиз не добавлен.');
-        if (add && state.releases().includes(id)) return view.release(id,0,'Релиз уже добавлен.');
-        if (app.manual) return show('Обновление уже идёт. Пришлю результат по завершении.',[home]);
-        await show(add?'Проверяю состав релиза №'+id+' в Planfix…':'Обновляю релиз №'+id+' и его задачи…',[home]);
-        // Report completion separately so navigation does not interrupt a long import.
-        const done = views(app,user,send);
-        app.manual = (async()=>{
-          if(add) {
-            await sync.add(user,id);
-            return done.release(id,0,'Релиз добавлен.');
-          }
-          await sync.refreshOne(user,id);
-          return done.release(id,0,'Данные обновлены.');
-        })().catch(e=>send((add?'Не удалось добавить релиз. ':'Не удалось обновить данные. ')+
-          (e instanceof Problem?e.message:'Проверь подключение и повтори позже.'),[[button('Релизы','releases')]]))
-          .catch(()=>console.warn('Не удалось доставить результат обновления.'))
-          .finally(()=>{app.manual=null;});
-        return;
-      }
-      default: return view.main();
+async function refresh(app,user,cmd,id,send) {
+  const {sync,state}=app;
+  check(sync,'Planfix не подключён.');
+  const release=cmd==='sync' && state.releases().includes(id);
+  const task=!release && trackedTasks(state).some(t=>t.id===id);
+  check(release || task || id!=='901','№901 — учебная задача. Попробуй /retest 901.');
+  check(release || task || (cmd==='sync' && state.isOwner(user)),
+    'Номер не найден в загруженных релизах.');
+  check(!app.manual,'Обновление уже идёт. Попробуй после его завершения.');
+  const label=release || !task ? 'релиз' : 'задачу';
+  await send({text:'Обновляю '+label+' №'+id+'…'});
+  app.manual=(async()=>{
+    if(task) {
+      const row=await sync.refreshTask(user,id,cmd==='sync');
+      return 'Задача №'+row.id+' · '+row.name+'\n'+row.status+
+        (cmd==='sync_task'?'\nПодзадачи не обновлялись.':'\nПодзадачи обновлены.');
     }
+    const row=release ? await sync.refreshOne(user,id) : await sync.add(user,id);
+    return (release?'Обновлён':'Добавлен')+' релиз '+row.tag+' · №'+row.id+
+      '\n'+row.status+' · Задач — '+row.tasks.length;
+  })().catch(e=>e instanceof Problem ? e.message : 'Проверка Planfix не удалась. Повтори позже.')
+    .then(text=>state.registered(user) && send({text}))
+    .catch(()=>console.warn('Не удалось доставить результат обновления.'))
+    .finally(()=>{app.manual=null;});
+}
+
+export async function command(update,call,app) {
+  const q=update.callback_query;
+  const msg=q?.message ?? update.message;
+  const user=q?.from?.id ?? msg?.from?.id;
+  if(!msg?.chat || !Number.isSafeInteger(user) || user<=0 || msg.from?.is_bot && !q) return;
+  const {state,store}=app;
+  const chat=msg.chat.id;
+  const dm=msg.chat.type==='private' && user===chat;
+  const send=body=>call('sendMessage',{chat_id:chat,link_preview_options:{is_disabled:true},...body});
+  const paired=state.registered(user);
+  const showCode=rotate=>{
+    const code=state.pair(user,chat,rotate);
+    return send({text:'Привет! Я QA Bot. '+(paired?'Новый код заменит привязку только после подтверждения QA Kit.':
+      'Пока ты не подключишь QA Kit, остальные команды недоступны.')+
+      '\n\nВведи этот код в защищённом поле QA Kit. Нажми на код, чтобы скопировать.\n\n<code>'+code+'</code>'+
+      '\n\nКод действует до первого использования. Не пересылай его другим людям.'+
+      '\n\nСервер · <code>'+app.origin+'</code>',parse_mode:'HTML',
+      ...keyboard([[copy('Скопировать код',code)],[button('Заменить код','rotate')]])});
   };
-  try { await run(); }
-  catch(e) {
-    if (!(e instanceof Problem)) throw e;
-    if (owner && cmd==='add' && e.status===422) app.expectReleaseUntil=Date.now()+5*60000;
-    await show(e.message, e.status===403 && !paired ? [[button('Подключить QA Kit','pair')],home] : [home]);
+  const file=key=>{
+    const {id,params}=state.retestRequest(user,key);
+    const {meta}=store.get(id);
+    return sendMarkdown(call,chat,meta,retest(store,meta,params).text);
+  };
+  try {
+    let cmd,args;
+    if(q) {
+      const action=q.data??'';
+      if(!dm || !action.startsWith('v2:')) {
+        return call('answerCallbackQuery',{callback_query_id:q.id,text:'Открой /start в личном чате.'});
+      }
+      await call('answerCallbackQuery',{callback_query_id:q.id});
+      [,cmd,...args]=action.split(':');
+      if(cmd==='rotate') return showCode(true);
+    } else {
+      const [raw,...rest]=(msg.text??'').trim().split(/\s+/);
+      const match=raw.match(/^\/([a-z_]+)(?:@(\w+))?$/i);
+      if(!match || (match[2] && match[2].toLowerCase()!==app.username?.toLowerCase())) return;
+      cmd=match[1].toLowerCase();
+      if(!commandNames.has(cmd)) return;
+      args=rest;
+      if(cmd==='start' && dm) {
+        if(!paired) return showCode(false);
+        if(args[0]?.startsWith('md_')) return await file(args[0].slice(3));
+        if(args[0]==='retest') return send(picker(app,'retest'));
+        if(args[0]!=='demo') return send({text:'Привет! QA Kit подключён.\n\n/sync — обновить релиз или задачу\n/sync_task — обновить только задачу\n/retest — подготовить запрос на ретест\n/user_id и /chat_id — показать ID\n\nПопробуй /retest 901 или в любом чате @'+
+          app.username+' /retest 901\n\nСервер · '+app.origin,
+          ...keyboard([[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','rotate')]])});
+        cmd='retest';
+        args=['901'];
+      }
+    }
+    if(!paired) return send({text:locked});
+    if(cmd==='user_id'||cmd==='chat_id') {
+      return send({text:(cmd==='user_id'?'ID пользователя':'ID чата')+' · <code>'+(cmd==='user_id'?user:chat)+'</code>',parse_mode:'HTML'});
+    }
+    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь набери @'+app.username+' /retest.'});
+    if(q && cmd==='file') return await file(args[0]);
+    if(q && cmd==='page' && numbered.includes(args[0]) && /^\d{1,7}$/.test(args[1])) {
+      return call('editMessageText',{chat_id:chat,message_id:msg.message_id,...picker(app,args[0],Number(args[1]))});
+    }
+    if(!numbered.includes(cmd)) return;
+    if(!args.length) return send(picker(app,cmd));
+    const id=number(args.shift().replace(/^[№#]/,''));
+    if(cmd!=='retest') {
+      check(!args.length,'После команды укажи только номер.');
+      return await refresh(app,user,cmd,id,send);
+    }
+    const params=options(args);
+    const meta=byTask(store,id);
+    const {text}=retest(store,meta,params);
+    const url=accessLink(app,user,meta.id);
+    const link=app.origin.startsWith('https://')?{text:'Открыть отчёт',url}:copy('Скопировать ссылку',url);
+    if(text.length>4096) {
+      await sendMarkdown(call,chat,meta,text);
+      return send({text:'Полный запрос на ретест №'+id+' в файле Markdown.',...keyboard([[link]])});
+    }
+    const key=state.retestFile(user,{id:meta.id,params});
+    return send({...asCode(text),...keyboard([[button('Скачать .md','file:'+key),link]])});
+  } catch(e) {
+    if(e instanceof Problem) return send({text:e.message});
+    throw e;
   }
-  return true;
 }

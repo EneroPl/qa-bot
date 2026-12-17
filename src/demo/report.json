@@ -28,7 +28,11 @@
       "systems":[{"platform":"pc","deviceType":"desktop","os":"Windows","osVersion":"11","browser":"Chrome","environment":"develop","viewport":{"width":1440,"height":900}}],
       "steps":["Изменить время встречи.","Открыть приглашение и сравнить строки даты."],
       "expected":"Старое и новое время помещаются в одну строку.","actual":"Новое время начинается со второй строки.",
-      "platforms":["pc"],"attachments":[{"file":"invite.webm","label":"Перенос времени · ПК","device":"pc"}]
+      "platforms":["pc"],
+      "variants":{
+        "android":{"steps":["Открыть приглашение на Android.","Коснуться перенесённой встречи, вернуться системной кнопкой назад и сравнить высоту приглашения."]},
+        "ios":{"steps":["Открыть приглашение на iPhone.","Перейти в перенесённую встречу, вернуться свайпом и проверить выравнивание даты."]}},
+      "attachments":[{"file":"invite.webm","label":"Перенос времени · ПК","device":"pc"}]
     }
   ],
   "questions":[

@@ -12,10 +12,11 @@ export function telegram(token, signal, request = fetch) {
     const timeout = AbortSignal.timeout(((params.timeout ?? 0) + 12) * 1000);
     let response, data;
     try {
+      const form = params instanceof FormData;
       response = await request(`https://api.telegram.org/bot${token}/${method}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
+        headers: form ? {} : { 'Content-Type': 'application/json' },
+        body: form ? params : JSON.stringify(params),
         signal: AbortSignal.any([signal, timeout]),
         redirect: 'error',
       });

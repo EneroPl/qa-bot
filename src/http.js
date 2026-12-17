@@ -115,7 +115,15 @@ export function httpServer(app) {
     if (!get && ['/api/session','/api/pair'].includes(path)) {
       check(req.headers['content-type']?.startsWith('application/json'), 'Нужен JSON.',415);
       const data = parse(await body(req,1024));
-      if (path === '/api/pair') return send({ token: state.exchange(data?.code) });
+      if (path === '/api/pair') {
+        const token=state.exchange(data?.code);
+        const user=state.authenticate(token);
+        send({token});
+        // A failed Telegram notification cannot break or repeat a committed exchange.
+        void Promise.resolve().then(()=>app.onPaired?.(user))
+          .catch(()=>console.warn('Не удалось отправить подтверждение привязки.'));
+        return;
+      }
       return send({ path:setSession(state.enter(data?.ticket)) });
     }
 
@@ -145,7 +153,7 @@ export function httpServer(app) {
     if (get && path === '/api/reports') return send(store.list().slice(0,50).map(omitHash));
     if (get && path === '/api/releases') return send(state.releases().map(id => {
       const data = snapshot(state,id);
-      return {id,tag:data?.tag,updated:data?.updated,tasks:data?.tasks.map(t=>({id:t.id,name:t.name,bugs:t.bugs.length}))};
+      return {id,tag:data?.tag,updated:data?.updated,tasks:data?.tasks.map(t=>({id:t.id,name:t.name,status:t.status,updated:t.updated,bugs:t.bugs.length}))};
     }));
     const receipt = path.match(/^\/api\/requests\/([\w-]{12,100})$/);
     if (get && receipt) return send({id:store.receipt(user,receipt[1])});

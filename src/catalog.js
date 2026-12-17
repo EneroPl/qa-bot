@@ -1,73 +1,75 @@
-// This list drives Telegram suggestions, /help and the command router.
 const entries = [
-  ['menu','Открыть главное меню'],
-  ['releases','Посмотреть релизы, задачи и баги'],
-  ['reports','Открыть отчёты команды'],
-  ['add','Добавить релиз по номеру или ссылке',true],
-  ['sync','Обновить один релиз и его задачи',true],
-  ['remove','Снять релиз с обновления',true],
-  ['pair','Получить код для подключения QA Kit'],
-  ['device','Проверить подключение QA Kit'],
-  ['revoke','Отключить QA Kit и закрыть сеансы'],
-  ['id','Узнать свой Telegram ID'],
-  ['help','Справка по командам'],
-  ['start','Запустить бота'],
+  ['start','Подключить QA Kit или проверить подключение'],
+  ['user_id','Мой Telegram ID'],
+  ['chat_id','ID текущего чата'],
+  ['sync','Обновить релиз или задачу с подзадачами'],
+  ['sync_task','Обновить задачу без подзадач'],
+  ['retest','Составить запрос на ретест по отчёту'],
 ];
+export const commandsFor = paired => entries.slice(0,paired ? entries.length : 1)
+  .map(([command,description])=>({command,description}));
+export const commandNames = new Set(entries.map(([key])=>key));
 
-export const commandNames = new Set(entries.map(([name])=>name));
-export const ownerCommands = new Set(entries.filter(([, ,owner])=>owner).map(([name])=>name));
-
-export function commandsFor(owner) {
-  return entries.filter(([, ,restricted])=>!restricted || owner)
-    .map(([command,description])=>({command,description}));
+async function updateScope(call,scope,paired) {
+  const commands=commandsFor(paired);
+  for(const language_code of ['','ru']) {
+    const params={scope,language_code};
+    const current=await call('getMyCommands',params);
+    if(language_code && !current.length) continue;
+    if(current.length===commands.length && current.every(({command,description},i)=>
+      commands[i].command===command && commands[i].description===description)) continue;
+    await call('setMyCommands',{...params,commands});
+  }
 }
 
-export function helpFor(owner) {
-  const rows = commandsFor(owner).map(c=>'/'+c.command+' — '+c.description);
-  rows.push('\nЧтобы отправить название задачи в любой чат, набери @qa_yg_hub_bot, пробел и номер или часть названия. Выбери задачу в подсказках.');
-  if (owner) rows.push('\nМожно сразу указать номер релиза, например /sync 12345.');
-  return rows.join('\n');
-}
-
-export async function syncMenu(call,ownerId) {
-  const owner = Number(ownerId);
-  if (!Number.isSafeInteger(owner) || owner < 1) throw Error('Invalid owner');
-  const scopes = [{type:'all_private_chats'},{type:'chat',chat_id:owner}];
-  for (const scope of scopes) {
-    const commands = commandsFor(scope.type==='chat');
-    // Keep a single default translation unless a more specific Russian list already exists.
-    for (const language_code of ['','ru']) {
-      const params = {scope,language_code};
-      const current = await call('getMyCommands',params);
-      if (language_code && !current.length) continue;
-      const matches = list => list.length===commands.length && list.every(({command,description},i)=>
-        command===commands[i].command && description===commands[i].description);
-      if (!matches(current)) {
-        await call('setMyCommands',{...params,commands});
-        if (!matches(await call('getMyCommands',params))) throw Error('Command list was not updated');
-      }
-    }
-    const params = scope.type==='chat'?{chat_id:owner}:{};
-    const {type} = await call('getChatMenuButton',params);
-    if (type!=='commands' && !(scope.type==='chat' && type==='default')) {
-      await call('setChatMenuButton',{...params,menu_button:{type:'commands'}});
+export async function syncMenu(call,state,user) {
+  if(user===undefined) {
+    for(const type of ['default','all_private_chats']) await updateScope(call,{type},false);
+    const {type}=await call('getChatMenuButton',{});
+    if(type!=='commands') await call('setChatMenuButton',{menu_button:{type:'commands'}});
+  }
+  for(const id of user===undefined ? state.deviceUsers() : [user]) {
+    try {
+      await updateScope(call,{type:'chat',chat_id:id},state.registered(id));
+    } catch(e) {
+      if(![400,403].includes(e.code)) throw e;
     }
   }
 }
 
-export function startMenuSync(call,ownerId,signal) {
-  let timer;
-  const run = async () => {
-    try {
-      await syncMenu(call,ownerId);
-      console.log('Telegram подтвердил команды меню.');
-    } catch(e) {
-      if (signal.aborted) return;
+export function startMenuSync(call,app,signal) {
+  let timer,tail=Promise.resolve();
+  const update=user=>{
+    tail=tail.then(async()=>{
+      if(signal.aborted) return;
+      await syncMenu(call,app.state,user);
+      if(!user) console.log('Telegram подтвердил команды меню.');
+    }).catch(e=>{
+      if(signal.aborted) return;
       console.warn('Не удалось сверить меню Telegram. Повторю позже.');
-      timer=setTimeout(run,Math.max(60,e.retryAfter||0)*1000);
+      clearTimeout(timer);
+      timer=setTimeout(()=>update(),Math.max(60,e.retryAfter||0)*1000);
       timer.unref();
-    }
+    });
+    return tail;
   };
-  signal.addEventListener('abort',()=>clearTimeout(timer),{once:true});
-  void run();
+  app.onPaired=user=>{
+    void app.refreshMenu(user);
+    return call('sendMessage',{chat_id:user,text:'QA Kit подключён. Команды доступны в меню. Для ретеста отправь /retest.'});
+  };
+  // Reconcile expirations without polling Telegram for every device on a timer.
+  const enabled=new Set(app.state.deviceUsers().filter(app.state.registered));
+  app.refreshMenu=user=>{
+    if(app.state.registered(user)) enabled.add(user);
+    else enabled.delete(user);
+    return update(user);
+  };
+  const reconcile=setInterval(()=>{
+    for(const id of app.state.deviceUsers()){
+      if(enabled.has(id)!==app.state.registered(id)) void app.refreshMenu(id);
+    }
+  },60000);
+  reconcile.unref();
+  signal.addEventListener('abort',()=>{clearInterval(reconcile);clearTimeout(timer);},{once:true});
+  return update();
 }

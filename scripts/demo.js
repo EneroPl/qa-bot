@@ -12,9 +12,8 @@ try {
   const messages = [];
   const send = async (method, params) => messages.push(params);
   const message = text => handle({message:{chat:{type:'private',id:owner},from:{id:owner},text}}, send, app);
-  await message('/add 800');
-  await app.manual;
-  await message('/pair');
+  await app.sync.add(owner,'800');
+  await message('/start');
   const code = messages.at(-1).reply_markup.inline_keyboard[0][0].copy_text.text;
   const api = async (path,body,headers) => {
     const response = await fetch(origin + '/api/' + path,{method:'POST',headers,body});
@@ -24,9 +23,9 @@ try {
   };
   const {token} = await api('pair',JSON.stringify({code}),{'Content-Type':'application/json'});
   const form = new FormData();
-  form.append('report',readFileSync(new URL('../demo/report.json', import.meta.url),'utf8'));
-  form.append('file',new Blob([readFileSync(new URL('../demo/inbox.png',import.meta.url))]),'inbox.png');
-  form.append('file',new Blob([readFileSync(new URL('../demo/invite.webm',import.meta.url))]),'invite.webm');
+  form.append('report',readFileSync(new URL('../src/demo/report.json', import.meta.url),'utf8'));
+  form.append('file',new Blob([readFileSync(new URL('../src/demo/inbox.png',import.meta.url))]),'inbox.png');
+  form.append('file',new Blob([readFileSync(new URL('../src/demo/invite.webm',import.meta.url))]),'invite.webm');
   const {id} = await api('reports',form,{Authorization:'Bearer '+token});
   app.demo = {user:owner,id};
   console.log('Учебный отчёт',origin+'/',id);

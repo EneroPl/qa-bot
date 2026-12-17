@@ -17,15 +17,18 @@ try {
   console.log(`@${me.username} · ожидают обработки: ${info.pending_update_count}`);
   if (info.url) throw new Error('Подключён webhook. Настройки не менялись, опрос остановлен.');
   if (!process.argv.includes('--check')) {
-    console.log('Бот запущен. Остановка — Ctrl+C.');
-    const app = process.env.QA_ORIGIN ? await startService(process.env) : null;
-    if (app) startMenuSync(call,process.env.QA_OWNER_ID,signal);
-    const stopSync = app?.sync?.start();
+    const app = await startService(process.env);
+    let stopSync;
     try {
+      await app.store.ensureSample();
+      app.username=me.username;
+      startMenuSync(call,app,signal);
+      stopSync = app.sync?.start();
+      console.log('Бот запущен. Остановка — Ctrl+C.');
       await poll(call, signal, app);
     } finally {
       stopSync?.();
-      app?.close();
+      app.close();
     }
   }
 } catch (error) {

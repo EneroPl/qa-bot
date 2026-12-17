@@ -7,8 +7,8 @@ import { render } from '../src/render.js';
 
 // Only the bundled fictional example can be exported without authentication.
 const release = await pull('800',fixture);
-const facts = JSON.parse(readFileSync('demo/report.json','utf8'));
-const files = new Map(['inbox.png','invite.webm'].map(name => [name,mediaFile(readFileSync('demo/'+name))]));
+const facts = JSON.parse(readFileSync('src/demo/report.json','utf8'));
+const files = new Map(['inbox.png','invite.webm'].map(name => [name,mediaFile(readFileSync('src/demo/'+name))]));
 const report = normalize(facts,release.tasks.find(t=>t.id===facts.task),release,'demo',files);
 const {sections,templates,markdown} = prepare(report);
 const inline = data => JSON.stringify(data).replaceAll('<','\\u003c');

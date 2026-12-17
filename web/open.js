@@ -7,5 +7,5 @@ try {
   if (!result.ok) throw Error();
   location.replace((await result.json()).path);
 } catch {
-  document.body.textContent = 'Ссылка истекла или уже использована. Запроси новую в Telegram через /reports.';
+  document.body.textContent = 'Ссылка истекла или уже использована. Открой отчёт заново через QA Kit.';
 }
