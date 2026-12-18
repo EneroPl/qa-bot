@@ -96,6 +96,9 @@ export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_
     }
     check(response.statusCode !== 429 && !(Number(response.headers['x-ratelimit-remaining']) <= 250),
       'Квота Planfix на исходе.', 429);
+    if([408,500,502,503,504].includes(response.statusCode)) {
+      throw Object.assign(new Error('Временная ошибка Planfix.'),{code:'PLANFIX_TRANSIENT'});
+    }
     check(response.statusCode === 200, 'Planfix HTTP ' + response.statusCode, 502);
     const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     check(result.result === 'success', 'Planfix не подтвердил запрос.', 502);
@@ -125,10 +128,23 @@ export function trackedTasks(state) {
   return [...tasks.values()];
 }
 
+const transient=new Set(['PLANFIX_TRANSIENT','ABORT_ERR','ECONNRESET','ETIMEDOUT','EPIPE',
+  'ECONNREFUSED','EAI_AGAIN','ERR_STREAM_PREMATURE_CLOSE']);
+
 export async function pull(id, fetchPage) {
   const start=performance.now();
   let requests=0;
-  const request=(...args)=>{requests++; return fetchPage(...args);};
+  const request=async(...args)=>{
+    requests++;
+    try { return await fetchPage(...args); }
+    catch(error) {
+      // Read-only page, same offset. Do not retry authorization, quota or validation failures.
+      if(!transient.has(error.code)) throw error;
+      await wait(1200);
+      requests++;
+      return fetchPage(...args);
+    }
+  };
   const release = await request(id);
   check(number(release?.id) === id, 'Не совпал ID релиза.', 502);
   const tag = label(release.name).match(/^(?:релиз|release)?\s*v?\s*(\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][\w.-]{1,32})?)(?:(?:\s*,\s*|\s+)на\s+проде\s+с\s+\d{1,2}[./-]\d{1,2}[./-]\d{4}(?:\s+(?:в\s+)?\d{1,2}:\d{2}(?::\d{2})?)?)?$/i);
@@ -160,6 +176,7 @@ function persist(state,release) {
 export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
   const jobs = new Map();
   const retryAfter = new Map();
+  const failures = new Map();
   let tail = Promise.resolve();
   function enqueue(key, work) {
     if (jobs.has(key)) return jobs.get(key);
@@ -182,7 +199,13 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
   }
   async function refresh(id) {
     check(state.releases().includes(id),'Релиз не добавлен.',404);
-    const release = await pull(id,request);
+    let release;
+    try { release=await pull(id,request); }
+    catch (error) {
+      const reason=error.status===429?'quota':transient.has(error.code)?'transport':'response';
+      failures.set(id,{reason,at:new Date(clock()).toISOString()});
+      throw error;
+    }
     check(state.releases().includes(id),'Релиз снят с обновления.',404);
     // The release field supplies member names, but not their individual statuses.
     const previous=new Map(snapshot(state,id)?.tasks.map(t=>[t.id,t]));
@@ -191,6 +214,7 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
       if(saved?.updated) Object.assign(task,{status:saved.status,updated:saved.updated});
     }
     persist(state,release);
+    failures.delete(id);
     changed();
     retryAfter.delete(id);
     return release;
@@ -264,5 +288,5 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
     void tick();
     return ()=>{stopped=true;clearTimeout(timer);};
   }
-  return { runScheduled, refreshOne, refreshTask, start, add };
+  return { runScheduled, refreshOne, refreshTask, start, add, failure:id=>failures.get(id) };
 }

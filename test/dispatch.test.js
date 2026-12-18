@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {createState,write} from '../src/state.js';
 import {setTimeout as wait} from 'node:timers/promises';
 import {store} from '../src/store.js';
-import {scheduler,snapshot} from '../src/planfix.js';
+import {scheduler,snapshot,pull} from '../src/planfix.js';
 import {dispatcher} from '../src/dispatch.js';
 import {handle} from '../src/menu.js';
 import {fixture,owner} from '../demo/fixture.js';
@@ -157,12 +157,29 @@ test('Точечная синхронизация, сбой чтения, нео
   await app.sync.refreshTask(owner,'901',false); await flush();
   config.broken=true;
   await assert.rejects(sync());
+  assert.equal(app.sync.failure('800').reason,'response');
   await flush(); assert.equal(sent.length,0);
   config.broken=false;
   await app.sync.refreshTask(owner,'901',true); await flush();
   assert.match(sent[0].text,/Описание из Planfix/);
   assert.match(sent[0].text,/Проверить новый факт/);
   assert.doesNotMatch(sent[0].text,/Не тот факт/);
+  await sync();
+  assert.equal(app.sync.failure('800'),undefined);
+});
+
+test('Сбой сети повторяет только одну страницу. Квота Planfix повторов не вызывает',async()=>{
+  const calls=[];
+  const result=await pull('800',(id,offset)=>{
+    calls.push([id,offset]);
+    if(calls.length===3) throw Object.assign(Error(),{code:'ABORT_ERR'});
+    return fixture(id,offset);
+  });
+  assert.equal(result.requests,4);
+  assert.deepEqual(calls,[['800',undefined],['901',0],['902',0],['902',0]]);
+  let n=0;
+  await assert.rejects(pull('800',()=>{ n++; throw Object.assign(Error(),{status:429}); }));
+  assert.equal(n,1);
 });
 
 test('Личные настройки для обычного привязанного тестировщика доступны из /start, без новых команд',async t=>{

@@ -154,6 +154,7 @@ export function httpServer(app) {
     if (get && path === '/api/releases') return send(state.releases().map(id => {
       const data = snapshot(state,id);
       return {id,tag:data?.tag,status:data?.status,updated:data?.updated,durationMs:data?.durationMs,requests:data?.requests,
+        syncFailure:app.sync?.failure(id),
         testers:new Set(data?.tasks.flatMap(t=>t.tests.map(v=>v.tester?.id).filter(Boolean))).size,
         tasks:data?.tasks.map(t=>({id:t.id,name:t.name,status:t.status,updated:t.updated,bugs:t.bugs.length}))};
     }));

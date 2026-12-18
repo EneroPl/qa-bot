@@ -18,7 +18,9 @@ function picker(app,cmd,page=0) {
   if(cmd==='sync') {
     items=app.state.releases().reverse().map(id=>{
       const r=snapshot(app.state,id);
-      const duration=r?.durationMs!=null?' · '+(r.durationMs/1000).toFixed(1)+' с':'';
+      const failure=app.sync?.failure(id);
+      const duration=failure?' · '+(failure.reason==='quota'?'Лимит Planfix':'Сбой обновления'):
+        r?.durationMs!=null?' · '+(r.durationMs/1000).toFixed(1)+' с':'';
       return {id,name:r ? r.tag+' · '+r.status+duration : 'Релиз'};
     });
     title='Какой релиз обновить вместе с задачами?';
