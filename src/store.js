@@ -117,8 +117,9 @@ export function store(state) {
     const id = requestId(user, key || fingerprint);
     return once(id,fingerprint,()=>publish(id,fingerprint,input,files));
   }
-  function backfill(body) {
+  function backfill(body,params) {
     const input=facts(body);
+    if(params) index.checkTarget(params,input.bug);
     const id=input.revision, fingerprint=digest(JSON.stringify(input));
     return once(id,fingerprint,()=>publish(id,fingerprint,input,new Map(),null,index.resolve(input)));
   }

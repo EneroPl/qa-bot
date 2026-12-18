@@ -31,15 +31,16 @@ function revisionOf(release,task,bug) {
 }
 
 export function bugIndex(state,store) {
-  let missing=new Map(), supplements=new Map();
+  let missing=new Map(), supplements=new Map(), covered=new Map(), active=new Map();
   function rebuild() {
-    const next=new Map(), linked=new Map(), seen=new Set();
+    const next=new Map(), linked=new Map(), matches=new Map(), seen=new Set();
+    const current=activeTasks(state);
     const latest=new Map();
     for(const meta of store.list()) {
       const key=meta.rid+'/'+meta.task;
       if(!meta.planfixId && !latest.has(key)) latest.set(key,meta);
     }
-    for(const {task,release} of activeTasks(state).values()) {
+    for(const {task,release} of current.values()) {
       if(!task.bugs.length) continue;
       const meta=latest.get(release.id+'/'+task.id);
       let records=[];
@@ -50,10 +51,15 @@ export function bugIndex(state,store) {
         if(seen.has(bug.id)) {
           next.delete(bug.id);
           linked.delete(bug.id);
+          matches.delete(bug.id);
           continue;
         }
         seen.add(bug.id);
-        if(matchBug(records,task,bug)) continue;
+        const item=matchBug(records,task,bug);
+        if(item) {
+          matches.set(bug.id,{meta,itemId:item.id});
+          continue;
+        }
         const revision=revisionOf(release,task,bug);
         if(store.has(revision)) {
           const saved=store.get(revision).meta;
@@ -63,18 +69,50 @@ export function bugIndex(state,store) {
     }
     missing=next;
     supplements=linked;
+    covered=matches;
+    active=current;
+  }
+  function scope(params,writing=false) {
+    const allowed=writing ? ['bug','task'] : ['bug','task','limit','after'];
+    for(const k of params.keys()) check(allowed.includes(k) && params.getAll(k).length===1,'Проверь фильтры запроса.');
+    check(!params.has('bug') || !params.has('task'),'Укажи номер задачи или бага.');
+    if(!params.has('bug') && !params.has('task')) return;
+    const bug=params.has('bug') ? number(params.get('bug')) : undefined;
+    const task=bug ? missing.get(bug)?.task.id ?? lookup(bug)?.meta.task : number(params.get('task'));
+    const entry=active.get(task);
+    check(entry,'Номер не найден среди рабочих релизов.',404);
+    return {task,release:entry.release.id,...(bug && {bug})};
+  }
+  function checkTarget(params,bug) {
+    const selected=scope(params,true);
+    if(!selected) return;
+    const parent=missing.get(bug)?.task.id ?? lookup(bug)?.meta.task;
+    check(selected.task===parent && (!selected.bug || selected.bug===bug),'Баг вне выбранного запроса.',409);
   }
   function page(params) {
+    const selected=scope(params);
     const limit=Number(params.get('limit')??5);
     check(Number.isInteger(limit) && limit>=1 && limit<=10,'Размер страницы от 1 до 10.');
     const after=params.has('after') ? Number(number(params.get('after'))) : 0;
-    const rows=[...missing.values()].filter(r=>Number(r.bug.id)>after)
-      .sort((a,b)=>Number(a.bug.id)-Number(b.bug.id));
-    const items=rows.slice(0,limit).map(({bug,task,release,revision})=>({
-      bug:bug.id,revision,task:task.id,release:release.id,title:bug.name,
-      description:kitTextOnly(bug.description || ''),
-    }));
-    return {total:missing.size,items,next:rows.length>limit ? items.at(-1).bug : null};
+    // Paginate by immutable Planfix number, including existing cards for a targeted request.
+    const ids=selected ? active.get(selected.task).task.bugs.map(b=>b.id)
+      .filter(id=>!selected.bug || id===selected.bug) : [...missing.keys()];
+    const rows=ids.filter(id=>Number(id)>after).sort((a,b)=>Number(a)-Number(b));
+    const items=[],existing=[];
+    for(const id of rows.slice(0,limit)) {
+      const saved=lookup(id);
+      if(saved) {
+        existing.push({bug:id,id:saved.meta.id,item:saved.itemId});
+        continue;
+      }
+      const row=missing.get(id);
+      check(row,'Неоднозначная связь бага. Дождись следующего обновления.',409);
+      const {bug,task,release,revision}=row;
+      items.push({bug:id,revision,task:task.id,release:release.id,title:bug.name,
+        description:kitTextOnly(bug.description || '')});
+    }
+    return {total:ids.filter(id=>missing.has(id)).length,items,next:rows.length>limit ? rows[limit-1] : null,
+      ...(selected && {scope:selected,existing})};
   }
   function resolve(input,verify=false) {
     const row=missing.get(input.bug);
@@ -93,7 +131,11 @@ export function bugIndex(state,store) {
     missing.delete(meta.planfixId);
     supplements.set(meta.planfixId,meta);
   }
-  return {rebuild,page,resolve,applied,supplements:()=>supplements};
+  function lookup(bug) {
+    const meta=supplements.get(bug);
+    return meta ? {meta,itemId:'PF-'+bug} : covered.get(bug);
+  }
+  return {rebuild,page,resolve,applied,lookup,checkTarget,supplements:()=>supplements};
 }
 
 // Only observations stated in the source are valid. Task routing, configurations,

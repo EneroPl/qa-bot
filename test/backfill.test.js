@@ -115,6 +115,39 @@ test('Snapshot update during publication rejects the stale input before committi
   assert.equal(queue(store(state)).items[0].description,'Изменение во время записи');
 });
 
+test('Scoped requests show existing reports and page through missing bugs of one task only',async t=>{
+  const {db,config,refresh}=await setup(t);
+  config.extra=[row(905,'Второй'),row(906,'Третий')];
+  await refresh();
+  const single=queue(db,'bug=904');
+  assert.deepEqual(single.scope,{task:'901',release:'800',bug:'904'});
+  assert.equal(single.total,1);
+  assert.deepEqual(single.items.map(i=>i.bug),['904']);
+  const input=payload(single.items[0]);
+  for(const query of ['task=902','bug=905']) {
+    assert.throws(()=>db.backfill(input,new URLSearchParams(query)),{status:409});
+  }
+  const id=await db.backfill(input,new URLSearchParams('bug=904'));
+  const existing=[{bug:'904',id,item:'PF-904'}];
+  assert.deepEqual(queue(db,'bug=904').existing,existing);
+  const page=queue(db,'task=901&limit=1');
+  assert.equal(page.total,2);
+  assert.deepEqual(page.existing,existing);
+  assert.deepEqual(page.items,[]);
+  assert.equal(page.next,'904');
+  const rest=queue(db,'task=901&after='+page.next);
+  assert.deepEqual(rest.items.map(i=>i.bug),['905','906']);
+  assert.equal(queue(db,'task=902').items.length,0);
+  for(const bad of ['bug=903','task=904','task=999']) assert.throws(()=>queue(db,bad),{status:404});
+  for(const bad of ['bug=904&task=901','bug=904&bug=905','bugId=904','task=']) {
+    assert.throws(()=>queue(db,bad),{status:422});
+  }
+  await db.save(owner,null,real([{title:'По номеру',planfixId:904,actual:'Результат'}]));
+  const updated=queue(db,'bug=904').existing[0];
+  assert.notEqual(updated.id,id);
+  assert.equal(updated.item,'B-1');
+});
+
 test('A real report arriving between queue read and upload prevents a second card',async t=>{
   const {db}=await setup(t);
   const input=payload(queue(db).items[0]);

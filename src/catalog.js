@@ -4,7 +4,7 @@ const entries = [
   ['chat_id','ID текущего чата'],
   ['sync','Обновить релиз или задачу с подзадачами'],
   ['sync_task','Обновить задачу без подзадач'],
-  ['retest','Составить запрос на ретест по отчёту'],
+  ['retest','Ретест по номеру задачи или бага Planfix'],
 ];
 export const commandsFor = paired => entries.slice(0,paired ? entries.length : 1)
   .map(([command,description])=>({command,description}));

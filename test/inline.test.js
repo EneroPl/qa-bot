@@ -7,7 +7,7 @@ import {createState} from '../src/state.js';
 import {handle} from '../src/menu.js';
 import {poll} from '../src/poll.js';
 import {store} from '../src/store.js';
-import {options,candidates} from '../src/retest.js';
+import {options,candidates,documentCaption} from '../src/retest.js';
 import {scheduler} from '../src/planfix.js';
 import {fixture,owner} from '../demo/fixture.js';
 
@@ -130,6 +130,7 @@ test('Никаких подсказок или перенаправления в
 
 test('901 ios develop выдаёт один .md без замены на текст, с параметрами и повторным использованием файла',async t=>{
   const {query,say,user,app}=await setup(t);
+  app.planfixOrigin='https://example.planfix.ru';
   const input='901 ios develop';
   const first=await query(input);
   assert.equal(first.results.length,1);
@@ -137,6 +138,8 @@ test('901 ios develop выдаёт один .md без замены на тек�
   assert.equal(result.title,'retest-901-ios-develop.md');
   assert.equal(result.document_file_id,'stored-'+result.title);
   assert.equal(result.type,'document');
+  assert.match(result.caption,/Учебная задача.*\nЗадача №901.*Багов для проверки — 2\niOS · Фронтенд — develop/);
+  assert.equal(result.caption_entities,undefined);
   assert(!('input_message_content' in result));
   assert(result.id.length<=64);
   for(const kind of ['sender','private','group','supergroup','channel']) {
@@ -158,6 +161,65 @@ test('901 ios develop выдаёт один .md без замены на тек�
   assert.equal(second.title,'retest-901-ios-canary-back-custom-api-QA-44.md');
   app.state.revoke(user);
   assert.match((await say('/retest 901'))[0].body.text,/подключи QA Kit/);
+});
+
+test('Номер бага в inline и /retest выбирает один пункт. Основная задача сохраняет полный набор',async t=>{
+  const {app,query,say,user}=await setup(t);
+  app.planfixOrigin='https://example.planfix.ru';
+  const request=(id,offset)=>id==='901' ? [
+    ...fixture(id,offset),
+    {id:905,parent:903,name:'Баг: Второй',status:{name:'На ревью'}},
+  ] : fixture(id,offset);
+  const sync=scheduler(app.state,request,Date.now,app.store.index.rebuild);
+  await sync.add(owner,800);
+  const {items}=app.store.index.page(new URLSearchParams());
+  for(const {bug,revision} of items) await app.store.backfill({bug,revision,summary:'Пример '+bug});
+  const [result]=(await query('904 ios develop')).results;
+  assert.equal(result.type,'document');
+  assert.equal(result.title,'retest-904-ios-develop.md');
+  const {caption,caption_entities:links}=result;
+  assert.match(caption,/Баг №904 · дата на второй строке\niOS · Фронтенд — develop/);
+  assert.deepEqual(links.map(v=>caption.slice(v.offset,v.offset+v.length)),['Уведомления о переносе встреч в Инбоксе','Баг №904']);
+  assert.deepEqual(links.map(v=>v.url),['https://example.planfix.ru/task/901','https://example.planfix.ru/task/904']);
+  assert.equal((await query('904 ios develop')).results[0].caption,caption);
+  const [response]=await say('/retest 904 ios develop');
+  assert.equal(response.body.get('caption'),caption);
+  assert.deepEqual(JSON.parse(response.body.get('caption_entities')),links);
+  const md=await response.body.get('document').text();
+  assert.match(md,/№901/);
+  assert.match(md,/PF-904/);
+  assert.match(md,/Фронтенд — develop/);
+  assert.match(md,/iOS/);
+  assert.doesNotMatch(md,/PF-905|Пример 905/);
+  const [link]=JSON.parse(response.body.get('reply_markup')).inline_keyboard.flat();
+  assert.equal(app.state.enter(new URL(link.url).hash.slice(1)).report,items[0].revision);
+  const [all]=await say('/retest 901 ios develop');
+  assert.equal(JSON.parse(all.body.get('caption_entities')).length,1);
+  assert.match(await all.body.get('document').text(),/PF-904[\s\S]*PF-905/);
+  const id=await app.store.save(user,null,{task:'901',checks:[{name:'Тест',cells:{ios:'fail'}}],
+    issues:[{title:'Обновили название',planfixId:904,actual:'Наблюдение из QA'},
+      {title:'Второй',actual:'Другой факт'}]});
+  const [real]=await say('/retest 904 ios develop');
+  const one=await real.body.get('document').text();
+  assert(one.includes(id));
+  assert.match(one,/Наблюдение из QA/);
+  assert.doesNotMatch(one,/Другой факт|Пример 904|PF-905/);
+  assert.notEqual((await query('904 ios develop')).results[0].id,result.id);
+  const [byTitle]=await say('/retest 905');
+  assert.doesNotMatch(await byTitle.body.get('document').text(),/Наблюдение из QA/);
+});
+
+test('Длинные заголовки с эмодзи не сдвигают ссылки и не превращают текст в разметку',()=>{
+  const app={planfixOrigin:'https://example.planfix.ru'};
+  const meta={task:'111',tag:'v1.0.0',title:'✨ [A] <B> & '+ '🦊'.repeat(400),bugId:'222'};
+  const params={device:'pc',frontend:'🦊'.repeat(120),backend:'🦊'.repeat(120)};
+  const result=documentCaption(app,meta,params,'Баг: '+'🦊'.repeat(400));
+  assert(result.caption.length<=1024);
+  assert(result.caption.isWellFormed());
+  assert.equal(result.parse_mode,undefined);
+  const [task,bug]=result.caption_entities;
+  assert.equal(result.caption.slice(0,task.length),result.caption.split('\n')[0]);
+  assert.equal(result.caption.slice(bug.offset,bug.offset+bug.length),'Баг №222');
 });
 
 test('Большой ретест выдаётся файлом без потери текста. Новая чистая проверка снимает задачу с выбора',async t=>{

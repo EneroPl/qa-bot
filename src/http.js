@@ -142,12 +142,13 @@ export function httpServer(app) {
       user = state.authenticate(match[1]);
     }
     if (path === '/api/requests/unreported') {
-      if(get) return send(store.index.page(new URL(req.url,origin).searchParams));
+      const params=new URL(req.url,origin).searchParams;
+      if(get) return send(store.index.page(params));
       check(/^application\/json\b/i.test(req.headers['content-type']??''),'Нужен JSON.',415);
       check(uploads < 2,'Повтори отправку позже.',429);
       uploads++;
       try {
-        const id=await store.backfill(parse(await body(req,64*1024)));
+        const id=await store.backfill(parse(await body(req,64*1024)),params);
         const {rid,task,planfixId}=store.get(id).meta;
         return send({id,release:rid,task,bug:planfixId});
       } finally { uploads--; }

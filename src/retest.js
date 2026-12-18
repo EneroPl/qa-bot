@@ -62,16 +62,49 @@ export function candidates(store) {
 
 export function byTask(store,id) {
   const task=number(id);
+  // Planfix bug tasks have their own IDs. Never widen a bug request to its siblings.
+  const match=store.index.lookup(task);
+  if(match) return {...match.meta,bugs:1,bugId:task,itemId:match.itemId};
   const meta=candidates(store).find(item=>item.task===task);
-  check(meta,'У задачи №'+task+' нет актуального отчёта с багами. Открой /retest для выбора.');
+  check(meta,'Для №'+task+' нет актуального отчёта с багами. Проверь номер задачи или бага в Planfix.');
   return meta;
 }
 
 export function retest(store,meta,params) {
-  const items=(meta.parts??[meta]).flatMap(part=>bugs(store,part).map(item=>
+  const items=(meta.parts??[meta]).flatMap(part=>bugs(store,part)
+    .filter(item=>!meta.itemId || item.id===meta.itemId).map(item=>
     part.planfixId ? {...item,derived:part.id} : item));
   check(items.length && items.length===meta.bugs,'Не удалось прочитать все баги отчёта.');
-  return markdown(meta,params,items);
+  return {...markdown(meta,params,items),bugTitle:meta.bugId && items[0].title};
+}
+
+// Telegram offsets use UTF-16. Keep labels short without splitting surrogate pairs.
+function short(value,size) {
+  const chars=Array.from(clip(value));
+  return chars.length>size ? chars.slice(0,size-1).join('')+'…' : chars.join('');
+}
+
+export function documentCaption(app,meta,params={},bugTitle) {
+  const {device,frontend,backend}=params;
+  const origin=!meta.sample && app.planfixOrigin;
+  const entities=[];
+  let caption=short(meta.title,150);
+  function link(id,offset,length) {
+    if(origin) entities.push({type:'text_link',offset,length,url:origin+'/task/'+number(id)});
+  }
+  link(meta.task,0,caption.length);
+  caption+='\nЗадача №'+meta.task+' · '+short(meta.tag,48);
+  if(meta.bugId) {
+    const label='Баг №'+meta.bugId;
+    link(meta.bugId,caption.length+1,label.length);
+    caption+='\n'+label+' · '+short(bugTitle.replace(/^\[?(?:bug|баг|дефект)[\s:._\]-]+/i,''),150);
+  } else {
+    caption+=' · Багов для проверки — '+meta.bugs;
+  }
+  const targets=[device && {all:'Все устройства',pc:'Браузер ПК',android:'Android',ios:'iOS'}[device],
+    frontend && 'Фронтенд — '+short(frontend,55),backend && 'Бэкенд — '+short(backend,55)].filter(Boolean);
+  if(targets.length) caption+='\n'+targets.join(' · ');
+  return {caption,...(entities.length && {caption_entities:entities})};
 }
 
 export function assignedRetest(store,release,task,selected) {
@@ -108,6 +141,7 @@ function markdown(meta,params,items) {
   const common=[
     '# Ретест · №'+meta.task+' · '+meta.tag,
     '> '+clip(meta.title),
+    meta.bugId && 'Проверь только баг Planfix №'+meta.bugId+'.',
     meta.sample && 'Учебный пример. Не публикуй результаты как рабочий отчёт.',
     device && kitDevices[device].join('. '),
     frontend && 'Фронтенд — '+frontend+'.',
@@ -135,7 +169,7 @@ function markdown(meta,params,items) {
   const result='Для каждого бага укажи шаги, ожидаемый и фактический результат, вердикт. Если проверка заблокирована, укажи причину. Публикуй только с разрешения.';
   const text=[...common,...blocks,result].join('\n\n');
   const env=value=>value?.replace(/^ветка /,'custom-').replace(/[^\p{L}\p{N}._-]+/gu,'-');
-  const parts=['retest',meta.task,device,env(frontend),backend && 'back-'+env(backend)].filter(Boolean);
+  const parts=['retest',meta.bugId??meta.task,device,env(frontend),backend && 'back-'+env(backend)].filter(Boolean);
   let name=parts.join('-');
   if(Buffer.byteLength(name)>150) name=[...name].slice(0,42).join('')+'-'+digest(name).slice(0,10);
   const filename=name+'.md';
@@ -149,7 +183,7 @@ function cacheFor(app) {
   return cacheByBot.get(app);
 }
 
-export async function sendMarkdown(call,app,user,file,{temporary=false,markup,caption}={}) {
+export async function sendMarkdown(call,app,user,file,{temporary=false,markup,caption,caption_entities}={}) {
   const cache=cacheFor(app);
   if(temporary && cache.has(file.id)) return cache.get(file.id);
   const form=new FormData();
@@ -157,6 +191,7 @@ export async function sendMarkdown(call,app,user,file,{temporary=false,markup,ca
   form.set('document',new Blob([file.text],{type:'text/markdown;charset=utf-8'}),file.filename);
   form.set('disable_content_type_detection','true');
   if(caption) form.set('caption',caption);
+  if(caption_entities) form.set('caption_entities',JSON.stringify(caption_entities));
   if(temporary) form.set('disable_notification','true');
   else if(markup) form.set('reply_markup',JSON.stringify(markup));
   const sent=await call('sendDocument',form);

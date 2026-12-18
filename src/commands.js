@@ -1,7 +1,7 @@
 import { number, check, Problem } from './state.js';
 import { commandNames } from './catalog.js';
 import { snapshot, trackedTasks } from './planfix.js';
-import { byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
+import { byTask, candidates, documentCaption, options, retest, sendMarkdown, usage } from './retest.js';
 import { dispatchButton, dispatchMenu, reportButtons } from './dispatch.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
@@ -28,7 +28,7 @@ function picker(app,cmd,page=0) {
     title='Какую задачу обновить без подзадач?';
   } else {
     items=candidates(app.store).map(r=>({id:r.task,name:r.title}));
-    title='Выбери задачу с отчётом и багами. Для своего окружения отправь команду, например\n'+usage;
+    title='Выбери задачу для ретеста всех её багов или укажи номер одного бага Planfix после /retest. Пример с окружением\n'+usage;
   }
   if(!items.length) return {text:'Нет доступных '+(cmd==='sync'?'релизов.':'задач.')};
   const pos=Math.min(page,Math.floor((items.length-1)/size));
@@ -120,7 +120,7 @@ export async function command(update,call,app) {
     if(cmd==='user_id'||cmd==='chat_id') {
       return send({text:(cmd==='user_id'?'ID пользователя':'ID чата')+' · <code>'+(cmd==='user_id'?user:chat)+'</code>',parse_mode:'HTML'});
     }
-    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь укажи номер задачи после @'+app.username+'.'});
+    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь укажи номер задачи или бага после @'+app.username+'.'});
 
     if(q && cmd==='dispatch' && app.dispatch) {
       const body=dispatchMenu(app.dispatch,user,args);
@@ -141,7 +141,8 @@ export async function command(update,call,app) {
     const meta=byTask(store,id);
     const file=retest(store,meta,params);
     const links=reportButtons(app,user,(meta.parts??[meta]).map(part=>part.id));
-    return await sendMarkdown(call,app,user,file,{markup:{inline_keyboard:links}});
+    return await sendMarkdown(call,app,user,file,{markup:{inline_keyboard:links},
+      ...documentCaption(app,meta,params,file.bugTitle)});
   } catch(e) {
     if(e instanceof Problem) return send({text:e.message});
     throw e;

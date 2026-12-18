@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { check, read, write } from './state.js';
 import { activeTasks } from './planfix.js';
-import { assignedRetest, sendMarkdown } from './retest.js';
+import { assignedRetest, documentCaption, sendMarkdown } from './retest.js';
 import { accessLink } from './http.js';
 
 const phase=status=>String(status).trim().replace(/\s+/g,' ').toLowerCase();
@@ -102,15 +102,15 @@ export function dispatcher(app,clock=Date.now) {
         const {task,release}=rows[0];
         const {file,reports,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug));
         const sources=matched ? 'По отчёту QA — '+matched+' из '+rows.length : 'По описаниям из Planfix';
-        const caption='Ретест · '+release.tag+' · №'+task.id+'\n'+task.name.slice(0,350)+
-          '\nБагов для проверки — '+rows.length+' · '+sources;
+        const info=documentCaption(app,{task:task.id,title:task.name,tag:release.tag,bugs:rows.length});
+        info.caption+='\n'+sources;
         const links=app.origin.startsWith('https://') ? reportButtons(app,first.user,reports) : [];
         if(app.planfixOrigin) {
           if(!links.length || links.at(-1).length===2) links.push([]);
           links.at(-1).push({text:'Задача в Planfix',url:app.planfixOrigin+'/task/'+task.id});
         }
         const markup=links.length?{inline_keyboard:links}:undefined;
-        await sendMarkdown(send,app,first.user,file,{caption,markup});
+        await sendMarkdown(send,app,first.user,file,{...info,markup});
       } catch(e) {
         if(![400,403].includes(e.code) && first.attempts<5) {
           retry=clock()+Math.max(15000*2**first.attempts,(e.retryAfter||0)*1000);

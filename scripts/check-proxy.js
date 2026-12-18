@@ -57,7 +57,9 @@ try {
   const queue='/api/requests/unreported';
   const [{bug,revision}]=(await (await call(queue+'?limit=1',{headers:auth})).json()).items;
   assert.equal(bug,'904');
-  assert.equal((await (await send(queue,{bug,revision,summary:'Example'},auth)).json()).id,revision);
+  assert.equal((await send(queue+'?task=902',{bug,revision,summary:'Example'},auth)).status,409);
+  assert.equal((await (await send(queue+'?task=901',{bug,revision,summary:'Example'},auth)).json()).id,revision);
+  assert.equal((await (await call(queue+'?limit=5&bug=904',{headers:auth})).json()).existing[0].id,revision);
   assert.equal((await (await call('/api/releases',{headers:auth})).json())[0].id,'800');
   assert.equal((await call('/api/reports',{headers:{authorization:'Bearer qa_bad'}})).status,401);
   const key='check-report-0001';
