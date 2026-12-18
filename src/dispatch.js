@@ -1,24 +1,28 @@
 import { join } from 'node:path';
 import { check, read, write } from './state.js';
-import { snapshot, isClosed } from './planfix.js';
+import { activeTasks } from './planfix.js';
 import { assignedRetest, sendMarkdown } from './retest.js';
 import { accessLink } from './http.js';
 
 const phase=status=>String(status).trim().replace(/\s+/g,' ').toLowerCase();
 const ready=new Set(['на тест','в ретест']);
 
-function current(state) {
-  const people=new Map(), events=new Map(), tasks=new Map(), known=new Set();
-  for(const rid of state.releases()){
-    const release=snapshot(state,rid);
-    if(!release || isClosed(release.status)) continue;
-    for(const task of release.tasks) {
-      const previous=tasks.get(task.id);
-      const updated=Math.max(Date.parse(release.updated),Date.parse(task.treeUpdated)||0);
-      if(!previous || updated>previous.updated) tasks.set(task.id,{task,release,updated});
-    }
+export function reportButtons(app,user,ids) {
+  // Large groups still have all report IDs in the document.
+  const rows=[];
+  for(const id of ids.slice(0,20)) {
+    const {planfixId}=app.store.get(id).meta;
+    const text=planfixId ? 'Баг №'+planfixId : 'Открыть отчёт';
+    const url=accessLink(app,user,id);
+    if(!rows.length || rows.at(-1).length===2) rows.push([]);
+    rows.at(-1).push(app.origin.startsWith('https://') ? {text,url} : {text,copy_text:{text:url}});
   }
-  for(const {task,release} of tasks.values()) {
+  return rows;
+}
+
+function current(state) {
+  const people=new Map(), events=new Map(), known=new Set();
+  for(const {task,release} of activeTasks(state).values()) {
     for(const test of task.tests) {
       if(test.tester) people.set(test.tester.id,test.tester.name || test.tester.id);
     }
@@ -96,14 +100,16 @@ export function dispatcher(app,clock=Date.now) {
     if(rows.length) {
       try {
         const {task,release}=rows[0];
-        const {file,report,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug));
+        const {file,reports,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug));
         const sources=matched ? 'По отчёту QA — '+matched+' из '+rows.length : 'По описаниям из Planfix';
         const caption='Ретест · '+release.tag+' · №'+task.id+'\n'+task.name.slice(0,350)+
           '\nБагов для проверки — '+rows.length+' · '+sources;
-        const links=[];
-        if(report && app.origin.startsWith('https://')) links.push({text:'Открыть отчёт',url:accessLink(app,first.user,report)});
-        if(app.planfixOrigin) links.push({text:'Задача в Planfix',url:app.planfixOrigin+'/task/'+task.id});
-        const markup=links.length?{inline_keyboard:[links]}:undefined;
+        const links=app.origin.startsWith('https://') ? reportButtons(app,first.user,reports) : [];
+        if(app.planfixOrigin) {
+          if(!links.length || links.at(-1).length===2) links.push([]);
+          links.at(-1).push({text:'Задача в Planfix',url:app.planfixOrigin+'/task/'+task.id});
+        }
+        const markup=links.length?{inline_keyboard:links}:undefined;
         await sendMarkdown(send,app,first.user,file,{caption,markup});
       } catch(e) {
         if(![400,403].includes(e.code) && first.attempts<5) {

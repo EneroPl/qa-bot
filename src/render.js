@@ -90,13 +90,13 @@ export function render(report, sections) {
       <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#ef6429" d="M1 3 12 8h8L31 3l-2 17-13 10L3 20Z"/>
       <path fill="#ff9c43" d="m1 3 15 22L31 3 20 8h-8Z"/><path fill="#fff" d="m4 16 9 4 3 6 3-6 9-4-12 13Z"/>
       <path fill="#352125" d="M12 25h8l-4 5Z"/></svg>QA Bot</span>
-      <span class="sub">Отчёт о тестировании</span><a class="download" href="report.md" download="qa-${report.task}.md">${icon('save')}Скачать .md</a>
+      <span class="sub">${report.source==='planfix'?'По описанию Planfix':'Отчёт о тестировании'}</span><a class="download" href="report.md" download="qa-${report.task}.md">${icon('save')}Скачать .md</a>
     </div></header>
     <main class="wrap"><div class="meta"><span>${h(report.tag)}</span>Задача №${report.task} <i></i>
     ${new Date(report.date).toLocaleDateString('ru-RU',{ day:'numeric',month:'long', year:'numeric',timeZone:'Europe/Moscow' })}
     ${report.build ? '<i></i>'+h(report.build) : ''}</div>
     <h1>${h(report.title)}</h1>
     ${report.decision ? `<p class="lead">${h(report.decision)}</p>` : ''}
-    ${groups}${matrix(report)}</main>${modal}
+    ${groups}${report.checks.length ? matrix(report) : ''}</main>${modal}
     <div id="toast" role="status" hidden></div></body></html>`;
 }

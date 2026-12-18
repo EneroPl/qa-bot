@@ -16,6 +16,21 @@ const label = v => {
 };
 export const snapshot = (state, id) => read(join(state.root, number(id), 'release.json'), null);
 
+// A task can appear in several snapshots during a move between releases.
+export function activeTasks(state) {
+  const tasks=new Map();
+  for(const rid of state.releases()) {
+    const release=snapshot(state,rid);
+    if(!release || isClosed(release.status)) continue;
+    for(const task of release.tasks) {
+      const previous=tasks.get(task.id);
+      const updated=Math.max(Date.parse(release.updated),Date.parse(task.treeUpdated)||0);
+      if(!previous || updated>previous.updated) tasks.set(task.id,{task,release,updated});
+    }
+  }
+  return tasks;
+}
+
 // A bug may be assigned to a developer. Only the direct QA task identifies the tester.
 function tester(group) {
   if (!Array.isArray(group?.users) || group.users.length!==1) return;
@@ -51,7 +66,12 @@ export function branches(root, rows, tag) {
     for (const node of nested) nested.push(...(children.get(node.id) ?? []));
     visited += nested.length;
     const found = nested.filter(n => bug.test(n.name));
-    if (bug.test(child.name)) continue;
+    if (bug.test(child.name)) {
+      // Direct bugs have no QA assignee. Never notify their developer as a tester.
+      const {tester:ignored,...direct}=child;
+      bugs.push(direct,...found);
+      continue;
+    }
     const named = test.test(child.name) || child.name.match(/^\d+(?=[\s:]|$)/)?.[0] === tag.split('.')[1];
     if (named || found.length) {
       tests.push({ ...child, detectedBy: named ? 'name' : 'bugs' });
@@ -197,7 +217,7 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
       return release;
     });
   }
-  async function refresh(id) {
+  async function refresh(id, batch=false) {
     check(state.releases().includes(id),'Релиз не добавлен.',404);
     let release;
     try { release=await pull(id,request); }
@@ -215,7 +235,7 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
     }
     persist(state,release);
     failures.delete(id);
-    changed();
+    if(!batch) changed();
     retryAfter.delete(id);
     return release;
   }
@@ -260,7 +280,7 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
       for (const id of state.releases()) {
         if (due(id)>clock()) continue;
         try {
-          const release = await refresh(id);
+          const release = await refresh(id,true);
           summary.push({id,count:release.tasks.length});
         } catch (error) {
           summary.push({id,error:error.status||502});
@@ -271,6 +291,7 @@ export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
           }
         }
       }
+      if(summary.some(row=>!row.error)) changed();
       return summary;
     });
   }

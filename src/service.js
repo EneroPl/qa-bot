@@ -18,7 +18,10 @@ export async function startService(env, request) {
     planfixOrigin:env.QA_PLANFIX_ORIGIN && new URL(env.QA_PLANFIX_ORIGIN).origin };
   if(api) {
     app.dispatch=dispatcher(app);
-    app.sync=scheduler(state,api,Date.now,app.dispatch.scan);
+    app.sync=scheduler(state,api,Date.now,()=>{
+      app.store.index.rebuild();
+      app.dispatch.scan();
+    });
   }
   const server = httpServer(app);
   const port = Number(env.QA_PORT || new URL(origin).port || 18980);

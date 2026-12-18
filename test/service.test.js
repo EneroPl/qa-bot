@@ -130,6 +130,26 @@ async function message(app,text) {
 async function pair(app) {
   return (await message(app,'/start')).reply_markup.inline_keyboard[0][0].copy_text.text;
 }
+test('Очередь доступна только QA Kit. Маршрут определяет сервер, окружения и результаты запрещены',async t=>{
+  const app=await local(t);
+  const url=app.origin+'/api/requests/unreported';
+  const headers={authorization:'Bearer '+app.state.exchange(await pair(app)),'content-type':'application/json'};
+  const post=data=>fetch(url,{method:'POST',body:JSON.stringify(data),headers});
+  assert.equal((await fetch(url)).status,401);
+  assert.equal((await fetch(url,{method:'POST'})).status,401);
+  assert.equal((await fetch(url+'?limit=999',{headers})).status,422);
+  const [{bug,revision,description}]=(await (await fetch(url,{headers})).json()).items;
+  assert.equal(description,'Встреча без вложений');
+  const data={bug,revision,summary:'Не помещается дата'};
+  for(const extra of [{environment:'prod'},{systems:[]},{task:902},{release:9},{checks:[]},{steps:[{}]}]) {
+    assert.equal((await post({...data,...extra})).status,422);
+  }
+  assert.equal((await post({...data,bug:'905'})).status,409);
+  assert.deepEqual(await (await post(data)).json(),{id:revision,bug:'904',release:'800',task:'901'});
+  assert.equal((await post(data)).status,200);
+  assert.equal((await post({...data,summary:'Конфликт'})).status,409);
+  assert.equal((await (await fetch(url,{headers})).json()).total,0);
+});
 test('Доступ к отчёту по одноразовой ссылке, ограничение браузерной сессии и отзыв', async t=>{
   const app = await local(t);
   const call = (path,options) => fetch(app.origin+path,options);

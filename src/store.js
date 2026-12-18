@@ -1,10 +1,11 @@
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, digest, read } from './state.js';
 import { snapshot } from './planfix.js';
 import { normalize, prepare } from './report.js';
 import { render } from './render.js';
+import { bugIndex, descriptionReport, facts } from './backfill.js';
 
 export const mediaTypes = { png:'image/png', jpg:'image/jpeg', gif:'image/gif', webp:'image/webp', mp4:'video/mp4', webm:'video/webm' };
 export function mediaFile(bytes) {
@@ -64,13 +65,16 @@ export function store(state) {
     check(typeof key === 'string' && /^[\w-]{12,100}$/.test(key), 'Нужен Idempotency-Key от 12 до 100 символов.');
     return digest(user + ':' + key).slice(0,32);
   }
-  async function publish(id, fingerprint, input, files, sample) {
-    const { task, release } = sample ?? resolve(state, input);
-    const report = normalize(input, task, release, id, files);
+  const index=bugIndex(state,{list,get,has:id=>reports.has(id)});
+  index.rebuild();
+  async function publish(id, fingerprint, input, files, sample, entry) {
+    const { task, release } = entry ?? sample ?? resolve(state, input);
+    const report = entry ? descriptionReport(entry,input) : normalize(input, task, release, id, files);
     const compiled = prepare(report);
     const page = render(report, compiled.sections);
     const meta = { id, fingerprint, rid: release.id, task: task.id, title: task.name, tag: release.tag,
-      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length, ...(sample && {sample:true}) };
+      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length, ...(sample && {sample:true}),
+      ...(entry && {source:'planfix',planfixId:entry.bug.id}) };
     const parent = join(state.root, release.id, task.id, 'qa');
     const dir = join(parent, id);
     await mkdir(parent, { recursive: true });
@@ -84,27 +88,39 @@ export function store(state) {
         'meta.json': meta, 'source.json': input, 'report.json': report, 'templates.json': compiled.templates,
         'report.md': compiled.markdown, 'index.html': page,
       })) await writeFile(join(tmp, name), typeof body === 'string' ? body : JSON.stringify(body));
-      await rename(tmp, dir);
+      // No await between the final revision check and the atomic publication.
+      if(entry) index.resolve(input,true);
+      renameSync(tmp, dir);
       reports.set(id, { dir, meta });
+      if(entry) index.applied(meta);
+      else if(!sample) index.rebuild();
       return id;
     } catch (e) {
       await rm(tmp, { recursive: true, force: true });
       throw e;
     }
   }
-  function save(user, key, input, files = new Map()) {
-    check(input && typeof input === 'object' && !Array.isArray(input), 'Нужен объект отчёта.');
-    const attachments = [...files].map(([name, f]) => [name, f.name]).sort();
-    const fingerprint = digest(JSON.stringify([input,attachments]));
-    const id = requestId(user, key || fingerprint);
+  function once(id,fingerprint,work) {
     const previous = reports.get(id)?.meta ?? pending.get(id);
     if (previous) {
       check(previous.fingerprint === fingerprint, 'Ключ уже использован для другого отчёта.', 409);
       return previous.job ?? Promise.resolve(id);
     }
-    const job = publish(id, fingerprint, input, files).finally(() => pending.delete(id));
+    const job = work().finally(() => pending.delete(id));
     pending.set(id, { fingerprint, job });
     return job;
+  }
+  function save(user, key, input, files = new Map()) {
+    check(input && typeof input === 'object' && !Array.isArray(input), 'Нужен объект отчёта.');
+    const attachments = [...files].map(([name, f]) => [name, f.name]).sort();
+    const fingerprint = digest(JSON.stringify([input,attachments]));
+    const id = requestId(user, key || fingerprint);
+    return once(id,fingerprint,()=>publish(id,fingerprint,input,files));
+  }
+  function backfill(body) {
+    const input=facts(body);
+    const id=input.revision, fingerprint=digest(JSON.stringify(input));
+    return once(id,fingerprint,()=>publish(id,fingerprint,input,new Map(),null,index.resolve(input)));
   }
   async function ensureSample() {
     const asset=name=>new URL('./demo/'+name,import.meta.url);
@@ -121,5 +137,5 @@ export function store(state) {
     }
     return publish(id,fingerprint,input,files,sample);
   }
-  return { list, get, save, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
+  return { list, get, save, index, backfill, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
 }

@@ -1,9 +1,8 @@
 import { number, check, Problem } from './state.js';
 import { commandNames } from './catalog.js';
 import { snapshot, trackedTasks } from './planfix.js';
-import { accessLink } from './http.js';
 import { byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
-import { dispatchButton, dispatchMenu } from './dispatch.js';
+import { dispatchButton, dispatchMenu, reportButtons } from './dispatch.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
@@ -141,9 +140,8 @@ export async function command(update,call,app) {
     const params=options(args);
     const meta=byTask(store,id);
     const file=retest(store,meta,params);
-    const url=accessLink(app,user,meta.id);
-    const link=app.origin.startsWith('https://')?{text:'Открыть отчёт',url}:copy('Скопировать ссылку',url);
-    return await sendMarkdown(call,app,user,file,{markup:{inline_keyboard:[[link]]}});
+    const links=reportButtons(app,user,(meta.parts??[meta]).map(part=>part.id));
+    return await sendMarkdown(call,app,user,file,{markup:{inline_keyboard:links}});
   } catch(e) {
     if(e instanceof Problem) return send({text:e.message});
     throw e;

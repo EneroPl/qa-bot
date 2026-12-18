@@ -1,4 +1,4 @@
-import { check } from './state.js';
+import { check, number } from './state.js';
 import { kitDevices, kitVariant, kitTextOnly } from './devices.js';
 
 export const platforms = { pc: 'ПК', mobile: 'Моб. веб', android: 'Android', ios: 'iOS', a14: 'Android 14', a16: 'Android 16', backend: 'API' };
@@ -65,6 +65,7 @@ export function normalize(input, task, release, id, files) {
     const systems = list(b.systems ?? []).map(systemInfo);
     const item = { ...b, systems, id: unique(b.id ?? 'B-' + (i+1)), kind: 'bug', title: required(b.title, 'title', 500),
       priority: text(b.priority), severity: text(b.severity), summary: text(b.summary), history: [] };
+    if (b.planfixId!=null) item.planfixId=number(b.planfixId);
     if (!item.platforms?.length && systems.length) {
       item.platforms=[...new Set(systems.map(s=>s.platform).filter(p=>p!=='unknown'))];
     }
@@ -160,15 +161,16 @@ export function prepare(report) {
     }
     return { common, variants, facts, templates };
   });
-  const md = ['# QA · ' + report.title, report.tag + ' · №' + report.task, report.decision,
-    ...sections.map(s => s.templates.all),'## Матрица тестирования'];
+  const md = [(report.source==='planfix' ? '# По описанию Planfix · ' : '# QA · ') + report.title,
+    report.tag + ' · №' + report.task, report.decision,
+    ...sections.map(s => s.templates.all),report.checks.length && '## Матрица тестирования'];
   for (const row of report.checks) {
     md.push('### ' + row.id + ' · ' + row.name, row.actions, row.expected,
       ...Object.entries(row.cells).map(([d,c]) => '- ' + label(d) + ' — ' + marks[c.status] + (c.detail ? ' · '+c.detail : '')));
   }
   return { sections, markdown: md.filter(Boolean).join('\n\n') + '\n',
     templates: { task: report.task, title: report.title, tag: report.tag, context: kitTextOnly(report.context),
-      devices: kitDevices, items: report.items.map((b,i) => ({
+      source:report.source, devices: kitDevices, items: report.items.map((b,i) => ({
         id: b.id, title: b.title, templates: sections[i].templates, attachments: b.attachments,
       })) } };
 }
