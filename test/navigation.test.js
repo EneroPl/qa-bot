@@ -40,7 +40,7 @@ function connect(state,user=owner) {
 }
 
 test('Только /start до обмена. Устаревшие команды и кнопки не меняют данные',async t=>{
-  const {state,say,click}=bot(t);
+  const {app,state,say,click}=bot(t);
   for(const cmd of ['/menu','/help','/revoke','/device','/id','/reports','/releases','/pair','/add 800','/remove 800']){
     assert.equal(await say(cmd),undefined);
   }
@@ -53,15 +53,83 @@ test('Только /start до обмена. Устаревшие команды
   assert(first.text.includes('<code>'+code+'</code>'));
   assert((await say('/start')).text.includes(code));
   state.exchange(code);
-  assert.match((await say('/start')).text,/QA Kit подключён/);
-  assert(!(await say('/start')).text.includes(code));
-  const rotated=(await click('v2:rotate')).reply_markup.inline_keyboard[0][0].copy_text.text;
+  const home=await say('/start');
+  assert.match(home.text,/<b>QA Kit подключён<\/b>/);
+  assert(!home.text.includes(code));
+  assert.match(home.text,/<code>@qa_yg_hub_bot 901<\/code>/);
+  for(const {command} of commandsFor(true).slice(1)){
+    assert(home.text.includes('/'+command));
+    assert(!first.text.includes('/'+command));
+  }
+  const device=home.reply_markup.inline_keyboard.flat().find(b=>b.text==='Подключить другое устройство');
+  const replacement=await click(device.callback_data);
+  assert.equal(replacement.method,'sendMessage');
+  for(const reply of [first,home,replacement]){
+    assert.equal(reply.parse_mode,'HTML');
+    assert(!reply.text.includes(app.origin));
+    assert.doesNotMatch(reply.text,/Сервер|https?:\/\//);
+  }
+  const rotated=replacement.reply_markup.inline_keyboard[0][0].copy_text.text;
   assert.notEqual(rotated,code);
   assert(state.registered(owner));
   assert.equal((await click('confirm-revoke')).method,'answerCallbackQuery');
   assert(state.registered(owner));
   assert.equal(await say('/start@other_bot'),undefined);
   assert.deepEqual(state.releases(),[]);
+});
+
+test('Замена кода меняет сообщение и кнопку копирования, затем подтверждается одним уведомлением',async t=>{
+  const {app,state,say}=bot(t);
+  const first=await say('/start');
+  const original=first.reply_markup.inline_keyboard[0][0].copy_text.text;
+  const data=first.reply_markup.inline_keyboard[1][0].callback_data;
+  const message={chat:{id:owner,type:'private'},message_id:828,from:{is_bot:true}};
+  const update={callback_query:{data,from:{id:owner},id:'replace',message}};
+  const calls=[];
+  const send=async(method,params)=>calls.push({method,...params});
+  await handle(update,send,app);
+  assert.deepEqual(calls.map(c=>c.method),['editMessageText','answerCallbackQuery']);
+  const [edited,ping]=calls;
+  assert.equal(edited.chat_id,owner);
+  assert.equal(edited.message_id,828);
+  assert.equal(edited.parse_mode,'HTML');
+  const current=edited.reply_markup.inline_keyboard[0][0].copy_text.text;
+  assert.notEqual(original,current);
+  assert(edited.text.includes('<code>'+current+'</code>'));
+  assert(!JSON.stringify(edited).includes(original));
+  assert.equal(edited.reply_markup.inline_keyboard[1][0].callback_data,data);
+  assert.deepEqual(ping,{method:'answerCallbackQuery',callback_query_id:'replace',text:'Код обновлён'});
+  assert.throws(()=>state.exchange(original),{status:401});
+  const token=state.exchange(current);
+  assert.equal(state.authenticate(token),owner);
+  calls.length=0;
+  await handle(update,send,app);
+  assert.deepEqual(calls.map(c=>c.method),['editMessageText','answerCallbackQuery']);
+  assert.equal(state.authenticate(token),owner);
+});
+
+test('Недоступное сообщение и отказ Telegram при замене кода не дают ложного подтверждения',async t=>{
+  const {app,state,say}=bot(t);
+  const first=await say('/start');
+  const previous=first.reply_markup.inline_keyboard[0][0].copy_text.text;
+  const message={chat:{id:owner,type:'private'},message_id:47,date:0};
+  const update={callback_query:{data:'v2:rotate',from:{id:owner},id:'replace',message}};
+  const calls=[];
+  const send=async(method,p)=>{
+    calls.push(method);
+    if(method==='editMessageText') throw new Error('edit failed');
+    assert.equal(p.callback_query_id,'replace');
+    assert.match(p.text,/\/start/);
+  };
+  await handle(update,send,app);
+  assert.deepEqual(calls,['answerCallbackQuery']);
+  assert.equal(state.pair(owner,owner),previous);
+  message.date=123;
+  calls.length=0;
+  await handle(update,send,app);
+  assert.deepEqual(calls,['editMessageText','answerCallbackQuery']);
+  const next=(await say('/start')).reply_markup.inline_keyboard[0][0].copy_text.text;
+  assert.equal(state.authenticate(state.exchange(next)),owner);
 });
 
 test('В группе ID пользователя и чата различаются. Код в групповой чат не уходит',async t=>{
@@ -103,10 +171,28 @@ test('У Telegram только шесть команд, права выдают�
   await app.refreshMenu(202);
   assert.deepEqual(menus.get('chat:202:').map(c=>c.command),['start','user_id','chat_id','sync','sync_task','retest']);
   assert.equal(calls[0].chat_id,202);
+  assert.equal(calls[0].parse_mode,'HTML');
+  assert.match(calls[0].text,/<b>QA Kit подключён<\/b>/);
   state.revoke(202);
   await app.refreshMenu(202);
   assert.deepEqual(menus.get('chat:202:'),commandsFor(false));
   controller.abort();
+});
+
+test('В ответах синхронизации названия и статусы Planfix остаются обычным текстом',async t=>{
+  const {app,state,say,calls}=bot(t,(id,offset,taskOnly)=>taskOnly
+    ? {id:901,name:'Список <b> & заметки',status:{name:'<В работе>'}} : fixture(id,offset));
+  connect(state);
+  await app.sync.add(owner,800);
+  for(const cmd of ['/sync','/sync_task']){
+    const picker=await say(cmd);
+    assert.equal(picker.parse_mode,'HTML');
+    assert.match(picker.text,/^<b>Выбери/);
+  }
+  await say('/sync_task 901');
+  await app.manual;
+  assert.equal(calls.at(-1).parse_mode,'HTML');
+  assert.equal(calls.at(-1).text,'<b>Список &lt;b&gt; &amp; заметки</b>\nЗадача №901 · &lt;В работе&gt;\n\nЗадача обновлена без подзадач.');
 });
 
 test('Разные права на новые и существующие релизы. Задача запрашивается без обхода подзадач',async t=>{

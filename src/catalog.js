@@ -1,3 +1,5 @@
+import { html } from './telegram.js';
+
 const entries = [
   ['start','Подключить QA Kit или проверить подключение'],
   ['user_id','Мой Telegram ID'],
@@ -55,7 +57,9 @@ export function startMenuSync(call,app,signal) {
   };
   app.onPaired=user=>{
     void app.refreshMenu(user);
-    return call('sendMessage',{chat_id:user,text:'QA Kit подключён. Команды доступны в меню. Для ретеста отправь /retest.'});
+    return call('sendMessage',{chat_id:user,...html`<b>QA Kit подключён</b>
+
+Нажми /retest, чтобы выбрать задачу. Остальные команды найдёшь в меню.`});
   };
   // Reconcile expirations without polling Telegram for every device on a timer.
   const enabled=new Set(app.state.deviceUsers().filter(app.state.registered));

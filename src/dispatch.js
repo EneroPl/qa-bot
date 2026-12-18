@@ -3,6 +3,7 @@ import { check, read, write } from './state.js';
 import { activeTasks } from './planfix.js';
 import { assignedRetest, documentCaption, sendMarkdown } from './retest.js';
 import { accessLink } from './http.js';
+import { html } from './telegram.js';
 
 const phase=status=>String(status).trim().replace(/\s+/g,' ').toLowerCase();
 const ready=new Set(['на тест','в ретест']);
@@ -103,7 +104,7 @@ export function dispatcher(app,clock=Date.now) {
         const {file,reports,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug));
         const sources=matched ? 'По отчёту QA — '+matched+' из '+rows.length : 'По описаниям из Planfix';
         const info=documentCaption(app,{task:task.id,title:task.name,tag:release.tag,bugs:rows.length});
-        info.caption+='\n'+sources;
+        info.caption+='\n\n'+sources;
         const links=app.origin.startsWith('https://') ? reportButtons(app,first.user,reports) : [];
         if(app.planfixOrigin) {
           if(!links.length || links.at(-1).length===2) links.push([]);
@@ -135,7 +136,7 @@ export function dispatcher(app,clock=Date.now) {
 }
 
 const button=(text,arg)=>({text,callback_data:'v2:dispatch:'+arg});
-const view=(text,rows)=>({text,reply_markup:{inline_keyboard:rows}});
+const view=(message,rows)=>({...message,reply_markup:{inline_keyboard:rows}});
 export const dispatchButton=()=>button('Автоматический ретест','open');
 
 export function dispatchMenu(dispatch,user,[action,option]) {
@@ -152,17 +153,24 @@ export function dispatchMenu(dispatch,user,[action,option]) {
     if(page) nav.push(button('‹','choose:'+(page-1)));
     if((page+1)*8<people.length) nav.push(button('›','choose:'+(page+1)));
     if(nav.length) rows.push(nav);
-    return view(people.length?'Выбери себя среди исполнителей тестовых подзадач.':
-      'В активных релизах пока нет исполнителей. Дождись полной синхронизации или обнови релиз через /sync.',[...rows,back]);
+    return view(people.length?html`<b>Кто ты в Planfix?</b>
+Выбери себя в списке исполнителей тестовых подзадач.`:
+      html`<b>Список исполнителей пуст</b>
+Дождись синхронизации активных релизов или обнови релиз через /sync.`,[...rows,back]);
   }
   if(action==='confirm') {
     const name=dispatch.people().get('user:'+option);
     check(name,'Обнови список сотрудников.');
-    return view('Получать в этот чат файлы для '+name+' (user:'+option+')? Пришлю только новые переходы багов после подключения.',
+    return view(html`<b>${name}</b> · <code>user:${option}</code>
+
+Присылать сюда файлы для ретеста? Учту только новые переходы багов в «На тест» или «В ретест».`,
       [[button('Это я, включить','enable:'+option)],back]);
   }
-  if(!target) return view('Автоматический ретест выключен.\n\nПосле перехода бага в «На тест» или «В ретест» пришлю .md с условиями проверки из отчёта.',
+  if(!target) return view(html`<b>Автоматический ретест выключен</b>
+
+Если баг перейдёт в «На тест» или «В ретест», пришлю сюда файл .md после ближайшей синхронизации.`,
     [[button('Выбрать себя в Planfix','choose')]]);
-  return view('Автоматический ретест включён · '+target.name,[
+  return view(html`<b>Автоматический ретест включён</b>
+Исполнитель в Planfix · ${target.name}`,[
     [button('Сменить сотрудника','choose'),button('Выключить','off')]]);
 }

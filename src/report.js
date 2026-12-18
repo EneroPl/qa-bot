@@ -1,5 +1,10 @@
 import { check, number } from './state.js';
 import { kitDevices, kitVariant, kitTextOnly } from './devices.js';
+import { configuration, systemPlatforms } from './configuration.js';
+
+export const fixedHeading = 'Баги, исправленные в ходе проверки';
+export const isDevelopmentFix = item => item.kind === 'bug' &&
+  item.foundDuringDevelopment === true && item.fixedDuringDevelopment === true;
 
 export const platforms = { pc: 'ПК', mobile: 'Моб. веб', android: 'Android', ios: 'iOS', a14: 'Android 14', a16: 'Android 16', backend: 'API' };
 export const marks = { pass: 'Пройдено', fail: 'Ошибка', blocked: 'Блок', skip: 'Пропуск', unknown: 'Нет данных', partial: 'Частично', na: 'Неприменимо', note: 'Заметка' };
@@ -126,13 +131,25 @@ export function reproductionFields(item, device, automatic=false) {
 
 export function prepare(report) {
   const sections = report.items.map(item => {
-    const common = item.summary ? [[item.kind === 'bug' ? 'Описание' : 'Контекст', kitTextOnly(item.summary)]] : [];
+    const fixed = isDevelopmentFix(item);
+    const fix = fixed ? text(item.developmentFix) : '';
+    let summary = text(item.summary);
+    // QA Kit appends the fix to summary. Split that exact suffix for display only.
+    if (fix && (summary === fix || summary.endsWith('\n'+fix))) {
+      summary = summary.slice(0,-fix.length).trimEnd();
+    }
+    const common = summary ? [[item.kind === 'bug' ? 'Описание' : 'Контекст', kitTextOnly(summary)]] : [];
+    if (fixed && item.systems?.length) {
+      common.push(['Конфигурации', item.systems.map(row =>
+        [systemPlatforms[row.platform],configuration(row)].filter(Boolean).join(' · ')).join('\n')]);
+    }
     const base = { ...item, ...item.variants?.all };
     const observed = item.platforms?.length ? ' · ' + item.platforms.map(label).join(', ') : '';
     const facts = [
       ['Ожидаемый результат',text(base.expected)],
       ['Исходный факт'+observed,text(base.actual)],
       ['Воспроизведение'+observed,text(base.reproduced)],
+      ['Исправление',fix && !summary.includes(fix) ? fix : ''],
       ['Ретесты',Array.isArray(item.history) ? item.history.join('\n') : ''],
     ].filter(([,v]) => v);
     const rows = Object.fromEntries(['pc','android','ios'].map(key => [key, reproductionFields(item,key)]));
@@ -159,11 +176,19 @@ export function prepare(report) {
       templates[key] = '## ' + kind + ' ' + item.id + '\n' + [item.title,...blocks].join('\n\n')
         .split('\n').map(l => '> ' + l).join('\n');
     }
-    return { common, variants, facts, templates };
+    return { common, variants, facts, templates, group:fixed ? 'fixed' : item.kind };
   });
+  // Keep original indices for templates, attachments and the retest dialog.
+  const fixed = sections.filter(s=>s.group==='fixed');
+  const content = fixed.length ? [
+    ...sections.filter(s=>s.group==='bug').map(s=>s.templates.all),
+    '## '+fixedHeading,
+    ...fixed.map(s=>'#'+s.templates.all),
+    ...sections.filter(s=>s.group==='design' || s.group==='developer').map(s=>s.templates.all),
+  ] : sections.map(s=>s.templates.all);
   const md = [(report.source==='planfix' ? '# По описанию Planfix · ' : '# QA · ') + report.title,
     report.tag + ' · №' + report.task, report.decision,
-    ...sections.map(s => s.templates.all),report.checks.length && '## Матрица тестирования'];
+    ...content,report.checks.length && '## Матрица тестирования'];
   for (const row of report.checks) {
     md.push('### ' + row.id + ' · ' + row.name, row.actions, row.expected,
       ...Object.entries(row.cells).map(([d,c]) => '- ' + label(d) + ' — ' + marks[c.status] + (c.detail ? ' · '+c.detail : '')));

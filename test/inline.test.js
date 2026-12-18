@@ -135,11 +135,15 @@ test('901 ios develop выдаёт один .md без замены на тек�
   const first=await query(input);
   assert.equal(first.results.length,1);
   const result=first.results[0];
-  assert.equal(result.title,'retest-901-ios-develop.md');
-  assert.equal(result.document_file_id,'stored-'+result.title);
+  assert.equal(result.title,'Учебная задача · Уведомления о встречах');
+  assert.equal(result.description,'retest-901-ios-develop.md');
+  assert.equal(result.document_file_id,'stored-'+result.description);
   assert.equal(result.type,'document');
-  assert.match(result.caption,/Учебная задача.*\nЗадача №901.*Багов для проверки — 2\niOS · Фронтенд — develop/);
-  assert.equal(result.caption_entities,undefined);
+  assert.equal(result.caption,result.title+'\nЗадача №901 · Учебный пример · 2 бага\n\niOS · Фронтенд — develop');
+  assert.deepEqual(result.caption_entities,[
+    {type:'bold',offset:0,length:result.title.length},
+    {type:'code',offset:result.caption.lastIndexOf('develop'),length:7}
+  ]);
   assert(!('input_message_content' in result));
   assert(result.id.length<=64);
   for(const kind of ['sender','private','group','supergroup','channel']) {
@@ -151,14 +155,18 @@ test('901 ios develop выдаёт один .md без замены на тек�
   }
   const [doc]=await say('/retest '+input);
   const file=doc.body.get('document');
-  assert.equal(file.name,result.title);
+  assert.equal(file.name,result.description);
   const text=await file.text();
   assert.match(text,/iPhone/);
   assert.match(text,/Фронтенд — develop/);
   assert.doesNotMatch(text,/Бэкенд —|375 px|D-01|Q-01/);
   const second=(await query('retest 901 ios canary custom api/QA-44')).results[0];
   assert.notEqual(second.id,result.id);
-  assert.equal(second.title,'retest-901-ios-canary-back-custom-api-QA-44.md');
+  assert.equal(second.title,result.title);
+  assert.equal(second.description,'retest-901-ios-canary-back-custom-api-QA-44.md');
+  assert.equal(second.document_file_id,'stored-'+second.description);
+  assert.deepEqual(second.caption_entities.filter(e=>e.type==='code')
+    .map(e=>second.caption.slice(e.offset,e.offset+e.length)),['canary','ветка api/QA-44']);
   app.state.revoke(user);
   assert.match((await say('/retest 901'))[0].body.text,/подключи QA Kit/);
 });
@@ -176,17 +184,21 @@ test('Номер бага в inline и /retest выбирает один пун�
   for(const {bug,revision} of items) await app.store.backfill({bug,revision,summary:'Пример '+bug});
   const [result]=(await query('904 ios develop')).results;
   assert.equal(result.type,'document');
-  assert.equal(result.title,'retest-904-ios-develop.md');
-  const {caption,caption_entities:links}=result;
-  assert.match(caption,/Баг №904 · дата на второй строке\niOS · Фронтенд — develop/);
-  assert.deepEqual(links.map(v=>caption.slice(v.offset,v.offset+v.length)),['Уведомления о переносе встреч в Инбоксе','Баг №904']);
-  assert.deepEqual(links.map(v=>v.url),['https://example.planfix.ru/task/901','https://example.planfix.ru/task/904']);
+  assert.equal(result.title,'Баг №904 · дата на второй строке');
+  assert.equal(result.description,'retest-904-ios-develop.md');
+  const {caption,caption_entities:entities}=result;
+  const links=entities.filter(e=>e.type==='text_link');
+  assert.equal(caption,result.title+'\nv0.9.0 · №901 · Уведомления о переносе встреч в Инбоксе\n\niOS · Фронтенд — develop');
+  assert(!caption.includes('Задача'));
+  assert.deepEqual(entities.find(e=>e.type==='bold'),{type:'bold',offset:0,length:result.title.length});
+  assert.deepEqual(links.map(v=>caption.slice(v.offset,v.offset+v.length)),[result.title,'№901 · Уведомления о переносе встреч в Инбоксе']);
+  assert.deepEqual(links.map(v=>v.url),['https://example.planfix.ru/task/904','https://example.planfix.ru/task/901']);
   assert.equal((await query('904 ios develop')).results[0].caption,caption);
   const [response]=await say('/retest 904 ios develop');
   assert.equal(response.body.get('caption'),caption);
-  assert.deepEqual(JSON.parse(response.body.get('caption_entities')),links);
+  assert.deepEqual(JSON.parse(response.body.get('caption_entities')),entities);
   const md=await response.body.get('document').text();
-  assert.match(md,/№901/);
+  assert.match(md,/^# Ретест · Баг №904 · v0\.9\.0\n\n> №901 · Уведомления/);
   assert.match(md,/PF-904/);
   assert.match(md,/Фронтенд — develop/);
   assert.match(md,/iOS/);
@@ -194,7 +206,9 @@ test('Номер бага в inline и /retest выбирает один пун�
   const [link]=JSON.parse(response.body.get('reply_markup')).inline_keyboard.flat();
   assert.equal(app.state.enter(new URL(link.url).hash.slice(1)).report,items[0].revision);
   const [all]=await say('/retest 901 ios develop');
-  assert.equal(JSON.parse(all.body.get('caption_entities')).length,1);
+  const taskLinks=JSON.parse(all.body.get('caption_entities')).filter(e=>e.type==='text_link');
+  assert.deepEqual(taskLinks.map(l=>l.url),[links[1].url]);
+  assert.match(all.body.get('caption'),/\nЗадача №901 · v0\.9\.0 · 2 бага/);
   assert.match(await all.body.get('document').text(),/PF-904[\s\S]*PF-905/);
   const id=await app.store.save(user,null,{task:'901',checks:[{name:'Тест',cells:{ios:'fail'}}],
     issues:[{title:'Обновили название',planfixId:904,actual:'Наблюдение из QA'},
@@ -204,9 +218,25 @@ test('Номер бага в inline и /retest выбирает один пун�
   assert(one.includes(id));
   assert.match(one,/Наблюдение из QA/);
   assert.doesNotMatch(one,/Другой факт|Пример 904|PF-905/);
-  assert.notEqual((await query('904 ios develop')).results[0].id,result.id);
+  const fromKit=(await query('904 ios develop')).results[0];
+  assert.notEqual(fromKit.id,result.id);
+  assert.equal(fromKit.title,'Баг №904 · Обновили название');
   const [byTitle]=await say('/retest 905');
   assert.doesNotMatch(await byTitle.body.get('document').text(),/Наблюдение из QA/);
+});
+
+test('Один баг в основной задаче не меняет тип результата при запросе по номеру задачи',async t=>{
+  const {app,query}=await setup(t);
+  const sync=scheduler(app.state,fixture,Date.now,app.store.index.rebuild);
+  await sync.add(owner,800);
+  const [{bug,revision}]=app.store.index.page(new URLSearchParams()).items;
+  await app.store.backfill({bug,revision,summary:'Пример'});
+  const [task]=(await query('901')).results;
+  assert.equal(task.title,'Уведомления о переносе встреч в Инбоксе');
+  assert.equal(task.caption,task.title+'\nЗадача №901 · v0.9.0 · 1 баг');
+  const [single]=(await query('904')).results;
+  assert.equal(single.title,'Баг №904 · дата на второй строке');
+  assert.equal(single.caption,single.title+'\nv0.9.0 · №901 · '+task.title);
 });
 
 test('Длинные заголовки с эмодзи не сдвигают ссылки и не превращают текст в разметку',()=>{
@@ -217,9 +247,22 @@ test('Длинные заголовки с эмодзи не сдвигают с
   assert(result.caption.length<=1024);
   assert(result.caption.isWellFormed());
   assert.equal(result.parse_mode,undefined);
-  const [task,bug]=result.caption_entities;
-  assert.equal(result.caption.slice(0,task.length),result.caption.split('\n')[0]);
-  assert.equal(result.caption.slice(bug.offset,bug.offset+bug.length),'Баг №222');
+  const [bug,task]=result.caption_entities.filter(e=>e.type==='text_link');
+  assert.equal(result.caption.slice(0,bug.length),result.caption.split('\n')[0]);
+  assert(result.caption.startsWith('Баг №222 · 🦊'));
+  assert.equal(result.caption.slice(task.offset,task.offset+task.length),result.caption.split('\n')[1].slice('v1.0.0 · '.length));
+  assert(result.caption.slice(task.offset).startsWith('№111 · ✨ [A] <B> & 🦊'));
+});
+
+test('Подпись ретеста сохраняет только переданные параметры и согласует число багов',()=>{
+  const meta={task:'111',tag:'v1.0.0',title:'🗂 Списки'};
+  for(const [bugs,form] of [[1,'баг'],[2,'бага'],[5,'багов'],[11,'багов'],[21,'баг'],[114,'багов']]){
+    const result=documentCaption({},{...meta,bugs});
+    assert.equal(result.caption,'🗂 Списки\nЗадача №111 · v1.0.0 · '+bugs+' '+form);
+  }
+  const {caption,caption_entities:entities}=documentCaption({},{...meta,bugs:2},options(['-','stage']));
+  assert(caption.endsWith('\n\nБэкенд — stage'));
+  assert.deepEqual(entities.map(e=>caption.slice(e.offset,e.offset+e.length)),[meta.title,'stage']);
 });
 
 test('Большой ретест выдаётся файлом без потери текста. Новая чистая проверка снимает задачу с выбора',async t=>{

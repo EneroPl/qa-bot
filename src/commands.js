@@ -3,34 +3,45 @@ import { commandNames } from './catalog.js';
 import { snapshot, trackedTasks } from './planfix.js';
 import { byTask, candidates, documentCaption, options, retest, sendMarkdown, usage } from './retest.js';
 import { dispatchButton, dispatchMenu, reportButtons } from './dispatch.js';
+import { html } from './telegram.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
 const keyboard=rows=>({reply_markup:{inline_keyboard:rows}});
 const clip=s=>[...s.replace(/\s+/g,' ')].slice(0,48).join('');
-const locked='Сначала подключи QA Kit. Открой /start в личном чате с ботом.';
+const locked=html`<b>Сначала подключи QA Kit</b>
+
+Открой /start в личном чате с ботом и скопируй код.`;
+const seconds=ms=>ms<50?'<0,1 с':(ms/1000).toFixed(1).replace('.',',')+' с';
 const numbered=['sync','sync_task','retest'];
 
 function picker(app,cmd,page=0) {
   const rows=[], size=7;
-  let items,title;
+  let items,prompt;
   if(cmd==='sync') {
     items=app.state.releases().reverse().map(id=>{
       const r=snapshot(app.state,id);
       const failure=app.sync?.failure(id);
       const duration=failure?' · '+(failure.reason==='quota'?'Лимит Planfix':'Сбой обновления'):
-        r?.durationMs!=null?' · '+(r.durationMs/1000).toFixed(1)+' с':'';
+        r?.durationMs!=null?' · '+seconds(r.durationMs):'';
       return {id,name:r ? r.tag+' · '+r.status+duration : 'Релиз'};
     });
-    title='Какой релиз обновить вместе с задачами?';
+    prompt=html`<b>Выбери релиз</b>
+Обновлю его вместе с задачами и подзадачами.`;
   } else if(cmd==='sync_task') {
     items=trackedTasks(app.state);
-    title='Какую задачу обновить без подзадач?';
+    prompt=html`<b>Выбери задачу</b>
+Подзадачи останутся без изменений.`;
   } else {
     items=candidates(app.store).map(r=>({id:r.task,name:r.title}));
-    title='Выбери задачу для ретеста всех её багов или укажи номер одного бага Planfix после /retest. Пример с окружением\n'+usage;
+    prompt=html`<b>Выбери задачу для ретеста</b>
+В файл попадут все открытые баги задачи. Для одного бага укажи его номер в Planfix после /retest.
+
+Пример с окружением
+<code>${usage}</code>`;
   }
-  if(!items.length) return {text:'Нет доступных '+(cmd==='sync'?'релизов.':'задач.')};
+  if(!items.length) return {text:cmd==='retest'?'Пока нет отчётов с багами для ретеста.':
+    cmd==='sync'?'Пока нет загруженных релизов.':'В загруженных релизах пока нет задач.'};
   const pos=Math.min(page,Math.floor((items.length-1)/size));
   for(const item of items.slice(pos*size,(pos+1)*size)){
     rows.push([button('№'+item.id+' · '+clip(item.name),cmd+':'+item.id)]);
@@ -39,7 +50,7 @@ function picker(app,cmd,page=0) {
   if(pos) nav.push(button('‹ Назад','page:'+cmd+':'+(pos-1)));
   if((pos+1)*size<items.length) nav.push(button('Ещё ›','page:'+cmd+':'+(pos+1)));
   if(nav.length) rows.push(nav);
-  return {text:title,...keyboard(rows)};
+  return {...prompt,...keyboard(rows)};
 }
 
 async function refresh(app,user,cmd,id,send) {
@@ -52,19 +63,23 @@ async function refresh(app,user,cmd,id,send) {
     'Номер не найден в загруженных релизах.');
   check(!app.manual,'Обновление уже идёт. Попробуй после его завершения.');
   const label=release || !task ? 'релиз' : 'задачу';
-  await send({text:'Обновляю '+label+' №'+id+'…'});
+  await send(html`Обновляю <b>${label} №${id}</b>…`);
   app.manual=(async()=>{
     if(task) {
       const row=await sync.refreshTask(user,id,cmd==='sync');
-      return 'Задача №'+row.id+' · '+row.name+'\n'+row.status+
-        (cmd==='sync_task'?'\nПодзадачи не обновлялись.':'\nПодзадачи обновлены.');
+      return html`<b>${row.name}</b>
+Задача №${row.id} · ${row.status}
+
+${cmd==='sync_task'?'Задача обновлена без подзадач.':'Задача и подзадачи обновлены.'}`;
     }
     const row=release ? await sync.refreshOne(user,id) : await sync.add(user,id);
-    return (release?'Обновлён':'Добавлен')+' релиз '+row.tag+' · №'+row.id+
-      '\n'+row.status+' · Задач — '+row.tasks.length+
-      '\nЗагрузка — '+(row.durationMs/1000).toFixed(1)+' с · Запросов — '+row.requests;
-  })().catch(e=>e instanceof Problem ? e.message : 'Проверка Planfix не удалась. Повтори позже.')
-    .then(text=>state.registered(user) && send({text}))
+    return html`<b>Релиз ${row.tag} ${release?'обновлён':'добавлен'}</b>
+№${row.id} · ${row.status}
+
+Задач — ${row.tasks.length} · Запросов — ${row.requests}
+Время обновления — ${seconds(row.durationMs)}`;
+  })().catch(e=>({text:e instanceof Problem ? e.message : 'Проверка Planfix не удалась. Повтори позже.'}))
+    .then(body=>state.registered(user) && send(body))
     .catch(()=>console.warn('Не удалось доставить результат обновления.'))
     .finally(()=>{app.manual=null;});
 }
@@ -79,14 +94,19 @@ export async function command(update,call,app) {
   const dm=msg.chat.type==='private' && user===chat;
   const send=body=>call('sendMessage',{chat_id:chat,link_preview_options:{is_disabled:true},...body});
   const paired=state.registered(user);
-  const showCode=rotate=>{
+  const codeMessage=rotate=>{
     const code=state.pair(user,chat,rotate);
-    return send({text:'Привет! Я QA Bot. '+(paired?'Новый код заменит привязку только после подтверждения QA Kit.':
-      'Пока ты не подключишь QA Kit, остальные команды недоступны.')+
-      '\n\nВведи этот код в защищённом поле QA Kit. Нажми на код, чтобы скопировать.\n\n<code>'+code+'</code>'+
-      '\n\nКод действует до первого использования. Не пересылай его другим людям.'+
-      '\n\nСервер · <code>'+app.origin+'</code>',parse_mode:'HTML',
-      ...keyboard([[copy('Скопировать код',code)],[button('Заменить код','rotate')]])});
+    const title=paired?'Подключение другого устройства':'Привет! Я QA Bot';
+    const note=paired?'Текущее устройство отключится, когда QA Kit подтвердит новый код.':
+      'Пока не подключишь QA Kit, доступна только команда /start.';
+    return {...html`<b>${title}</b>
+${note}
+
+Вставь код в защищённое поле QA Kit.
+<code>${code}</code>
+
+Код одноразовый, без срока действия. Не пересылай его другим.`,
+      ...keyboard([[copy('Скопировать код',code)],[button('Заменить код','rotate')]])};
   };
   try {
     let cmd,args;
@@ -95,9 +115,19 @@ export async function command(update,call,app) {
       if(!dm || !action.startsWith('v2:')) {
         return call('answerCallbackQuery',{callback_query_id:q.id,text:'Открой /start в личном чате.'});
       }
-      await call('answerCallbackQuery',{callback_query_id:q.id});
       [,cmd,...args]=action.split(':');
-      if(cmd==='rotate') return showCode(true);
+      if(cmd==='rotate') {
+        const notify=text=>call('answerCallbackQuery',{callback_query_id:q.id,text});
+        if(!msg.message_id || msg.date===0) return notify('Открой /start ещё раз.');
+        try {
+          await call('editMessageText',{chat_id:chat,message_id:msg.message_id,...codeMessage(true)});
+        } catch {
+          return notify('Не удалось обновить сообщение. Открой /start ещё раз.');
+        }
+        return notify('Код обновлён');
+      }
+      await call('answerCallbackQuery',{callback_query_id:q.id});
+      if(cmd==='device' && paired) return send(codeMessage(true));
     } else {
       const [raw,...rest]=(msg.text??'').trim().split(/\s+/);
       const match=raw.match(/^\/([a-z_]+)(?:@(\w+))?$/i);
@@ -106,21 +136,34 @@ export async function command(update,call,app) {
       if(!commandNames.has(cmd)) return;
       args=rest;
       if(cmd==='start' && dm) {
-        if(!paired) return showCode(false);
+        if(!paired) return send(codeMessage(false));
         if(args[0]==='dispatch' && app.dispatch) return send(dispatchMenu(app.dispatch,user,['home']));
         if(args[0]==='retest') return send(picker(app,'retest'));
-        if(args[0]!=='demo') return send({text:'Привет! QA Kit подключён.\n\n/sync — обновить релиз или задачу\n/sync_task — обновить только задачу\n/retest — подготовить запрос на ретест\n/user_id и /chat_id — показать ID\n\nПопробуй /retest 901 или в любом чате @'+
-          app.username+' 901\n\nСервер · '+app.origin,
-          ...keyboard([...(app.dispatch?[[dispatchButton()]]:[]),[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','rotate')]])});
+        if(args[0]!=='demo') return send({...html`<b>QA Kit подключён</b>
+
+/retest — подготовить файл для ретеста
+/sync — обновить релиз или задачу
+/sync_task — обновить задачу без подзадач
+
+/user_id — твой ID
+/chat_id — ID этого чата
+
+<b>Ретест в любом чате</b>
+<code>@${app.username} 901</code>`,
+          ...keyboard([...(app.dispatch?[[dispatchButton()]]:[]),[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','device')]])});
         cmd='retest';
         args=['901'];
       }
     }
-    if(!paired) return send({text:locked});
+    if(!paired) return send(locked);
     if(cmd==='user_id'||cmd==='chat_id') {
-      return send({text:(cmd==='user_id'?'ID пользователя':'ID чата')+' · <code>'+(cmd==='user_id'?user:chat)+'</code>',parse_mode:'HTML'});
+      return send(cmd==='user_id'?html`<b>Твой ID</b> · <code>${user}</code>`:
+        html`<b>ID чата</b> · <code>${chat}</code>`);
     }
-    if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь укажи номер задачи или бага после @'+app.username+'.'});
+    if(!dm) return send(html`Открой бота в личном чате.
+
+<b>Ретест в этом чате</b>
+Введи @${app.username} и номер задачи или бага.`);
 
     if(q && cmd==='dispatch' && app.dispatch) {
       const body=dispatchMenu(app.dispatch,user,args);

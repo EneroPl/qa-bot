@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { read, check, number, digest } from './state.js';
 import { kitDevices, kitTextOnly } from './devices.js';
 import { systemRetest } from './systems.js';
+import { isDevelopmentFix } from './report.js';
 import { matchBug, reportBugs } from './backfill.js';
 
 export const usage='/retest 901 android custom feature/inbox stage';
@@ -30,7 +31,8 @@ function bugs(store,meta) {
   const {dir}=store.get(meta.id);
   const templates=read(join(dir,'templates.json'));
   if(templates?.task!==meta.task) return [];
-  const ids=new Set(reportBugs(store,meta).map(i=>i.id));
+  // A task-wide retest includes open findings only. A direct bug ID is an explicit request.
+  const ids=new Set(reportBugs(store,meta).filter(i=>meta.itemId===i.id || !isDevelopmentFix(i)).map(i=>i.id));
   return templates.items.filter(i=>ids.has(i.id) && i.templates?.all);
 }
 
@@ -84,33 +86,50 @@ function short(value,size) {
   return chars.length>size ? chars.slice(0,size-1).join('')+'…' : chars.join('');
 }
 
+const plurals=new Intl.PluralRules('ru');
+const bugForms={one:'баг',few:'бага',many:'багов'};
+
+export function documentTitle(meta,bugTitle) {
+  if(!meta.bugId) return meta.title;
+  const title=clip(bugTitle).replace(/^\[?(?:bug|баг|дефект)[\s:._\]-]+/i,'');
+  return 'Баг №'+meta.bugId+(title?' · '+short(title,150):'');
+}
+
 export function documentCaption(app,meta,params={},bugTitle) {
   const {device,frontend,backend}=params;
   const origin=!meta.sample && app.planfixOrigin;
-  const entities=[];
-  let caption=short(meta.title,150);
+  let caption=meta.bugId ? documentTitle(meta,bugTitle) : short(meta.title,150);
+  const entities=[{type:'bold',offset:0,length:caption.length}];
   function link(id,offset,length) {
     if(origin) entities.push({type:'text_link',offset,length,url:origin+'/task/'+number(id)});
   }
-  link(meta.task,0,caption.length);
-  caption+='\nЗадача №'+meta.task+' · '+short(meta.tag,48);
+  link(meta.bugId??meta.task,0,caption.length);
+  const tag=short(meta.tag,48);
   if(meta.bugId) {
-    const label='Баг №'+meta.bugId;
-    link(meta.bugId,caption.length+1,label.length);
-    caption+='\n'+label+' · '+short(bugTitle.replace(/^\[?(?:bug|баг|дефект)[\s:._\]-]+/i,''),150);
+    const parent='№'+meta.task+' · '+short(meta.title,150);
+    caption+='\n'+tag+' · ';
+    link(meta.task,caption.length,parent.length);
+    caption+=parent;
   } else {
-    caption+=' · Багов для проверки — '+meta.bugs;
+    caption+='\nЗадача №'+meta.task+' · '+tag;
+    caption+=' · '+meta.bugs+' '+bugForms[plurals.select(meta.bugs)];
   }
-  const targets=[device && {all:'Все устройства',pc:'Браузер ПК',android:'Android',ios:'iOS'}[device],
-    frontend && 'Фронтенд — '+short(frontend,55),backend && 'Бэкенд — '+short(backend,55)].filter(Boolean);
-  if(targets.length) caption+='\n'+targets.join(' · ');
-  return {caption,...(entities.length && {caption_entities:entities})};
+  if(device || frontend || backend) caption+='\n\n';
+  if(device) caption+={all:'Все устройства',pc:'Браузер ПК',android:'Android',ios:'iOS'}[device];
+  for(const [label,value] of [['Фронтенд',frontend],['Бэкенд',backend]]) {
+    if(!value) continue;
+    const name=short(value,55);
+    caption+=(caption.endsWith('\n')?'':' · ')+label+' — ';
+    if(name===value) entities.push({type:'code',offset:caption.length,length:name.length});
+    caption+=name;
+  }
+  return {caption,caption_entities:entities};
 }
 
 export function assignedRetest(store,release,task,selected) {
   const meta=store.list().find(m=>m.rid===release.id && m.task===task.id && !m.planfixId);
   let records=[];
-  if(meta?.bugs) {
+  if(meta?.bugs || meta?.fixedBugs) {
     try { records=reportBugs(store,meta); }
     catch { /* The Planfix snapshot can still be used on its own. */ }
   }
@@ -139,8 +158,8 @@ export function assignedRetest(store,release,task,selected) {
 function markdown(meta,params,items) {
   const {device,frontend,backend}=params;
   const common=[
-    '# Ретест · №'+meta.task+' · '+meta.tag,
-    '> '+clip(meta.title),
+    '# Ретест · '+(meta.bugId?'Баг №'+meta.bugId:'№'+meta.task)+' · '+meta.tag,
+    '> '+(meta.bugId?'№'+meta.task+' · ':'')+clip(meta.title),
     meta.bugId && 'Проверь только баг Planfix №'+meta.bugId+'.',
     meta.sample && 'Учебный пример. Не публикуй результаты как рабочий отчёт.',
     device && kitDevices[device].join('. '),

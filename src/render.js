@@ -1,7 +1,8 @@
-import { label, marks } from './report.js';
+import { fixedHeading, label, marks } from './report.js';
 
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 const icons = {
+  fixed: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
   bug: 'M8 4 6 2m10 2 2-2M7 9a5 5 0 0 1 10 0M6 9h12v6a6 6 0 0 1-12 0zM12 13v8M3 7l3 3m15-3-3 3M2 14h4m12 0h4M3 21l4-4m14 4-4-4',
   design: 'm4 16 12-12q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 6l4 4M4 16l4 4',
   developer: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
@@ -10,7 +11,7 @@ const icons = {
   retest:'M3 11a9 9 0 1 1 2 7M3 4v7h7', save:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
-const headings = { bug:'Баги', design:'Вопросы дизайнеру', developer:'Вопросы разработчику' };
+const headings = { bug:'Баги', fixed:fixedHeading, design:'Вопросы дизайнеру', developer:'Вопросы разработчику' };
 const field = ([title,value]) => `<div class="field"><b>${h(title)}</b><p>${h(value)}</p></div>`;
 
 function card(item, i, section) {
@@ -37,7 +38,7 @@ function card(item, i, section) {
     <div class="inner">
       <article>${common.map(field).join('')}${body}${section.facts.map(field).join('')}</article>
       ${files ? `<div class="media">${files}</div>` : ''}
-      <footer><button data-copy>${icon('copy')}Скопировать в Planfix</button></footer>
+      ${section.group==='fixed' ? '' : `<footer><button data-copy>${icon('copy')}Скопировать в Planfix</button></footer>`}
     </div></${container}>`;
 }
 
@@ -78,7 +79,7 @@ const modal = `<dialog aria-labelledby="title"><form>
 
 export function render(report, sections) {
   const groups = Object.entries(headings).map(([kind,title]) => {
-    const cards = report.items.map((b,i) => b.kind === kind ? card(b,i,sections[i]) : '').filter(Boolean);
+    const cards = report.items.map((b,i) => sections[i].group === kind ? card(b,i,sections[i]) : '').filter(Boolean);
     return cards.length ? `<section class="${kind}"><h2>${icon(kind)}${title}<small>${cards.length}</small></h2>
       ${kind === 'bug' ? `<button class="primary" type="button" data-retest aria-haspopup="dialog">${icon('retest')}Сгенерировать ретест</button>` : ''}
       <div class="panel">${cards.join('')}</div></section>` : '';

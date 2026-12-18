@@ -44,7 +44,8 @@ export function bugIndex(state,store) {
       if(!task.bugs.length) continue;
       const meta=latest.get(release.id+'/'+task.id);
       let records=[];
-      try { if(meta?.bugs) records=reportBugs(store,meta); }
+      // Fixed findings are still covered and must not return to the missing queue.
+      try { if(meta?.bugs || meta?.fixedBugs) records=reportBugs(store,meta); }
       catch { continue; } // Do not infer missing coverage from unreadable evidence.
       for(const bug of task.bugs) {
         // A moved bug can temporarily appear under two different parents.

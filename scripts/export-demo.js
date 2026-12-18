@@ -8,6 +8,20 @@ import { render } from '../src/render.js';
 // Only the bundled fictional example can be exported without authentication.
 const release = await pull('800',fixture);
 const facts = JSON.parse(readFileSync('src/demo/report.json','utf8'));
+const fixed = process.argv.includes('--fixed');
+if (fixed) {
+  const bug=facts.issues[0];
+  const fix='Убрали отступ пустого блока индикаторов. Дата помещается рядом с названием.';
+  facts.recap.decision='Один баг исправили и перепроверили. Осталось проверить исправление высоты приглашения.';
+  facts.checks[0].cells.android={status:'pass',detail:'После правки дата осталась на первой строке.'};
+  Object.assign(bug,{foundDuringDevelopment:true,fixedDuringDevelopment:true,developmentFix:fix,
+    summary:'Найден и исправлен при разработке фичи.\n'+fix,
+    systems:[{platform:'android',deviceType:'phone',model:'Pixel 7',os:'Android',osVersion:'14',environment:'develop',build:'41'}],
+    attachments:[{file:'inbox.png',label:'До исправления · Android 14 · 41',device:'android'},
+      {file:'invite.webm',label:'После исправления · учебная запись · 42',device:'android'}]});
+  delete bug.variants;
+  facts.retests=[{bug:bug.id,platform:'android',status:'Исправлен',build:'42',note:'Дата и название на одной строке.'}];
+}
 const files = new Map(['inbox.png','invite.webm'].map(name => [name,mediaFile(readFileSync('src/demo/'+name))]));
 const report = normalize(facts,release.tasks.find(t=>t.id===facts.task),release,'demo',files);
 const {sections,templates,markdown} = prepare(report);
@@ -38,5 +52,6 @@ const html = render(report,sections)
     '<script type="module">'+setup+readFileSync('web/report.js','utf8')+'</script>');
 if (/\b(?:src|href)="(?:\/|https?:|media\/|report\.md)/.test(html)) throw Error('External reference in demo');
 mkdirSync('.run',{recursive:true});
-writeFileSync('.run/qa-bot-report.html',html);
-console.log('.run/qa-bot-report.html');
+const output=fixed ? '.run/qa-bot-fixed.html' : '.run/qa-bot-report.html';
+writeFileSync(output,html);
+console.log(output);

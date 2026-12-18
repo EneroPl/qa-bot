@@ -1,4 +1,4 @@
-import { byTask, documentCaption, options, retest, sendMarkdown } from './retest.js';
+import { byTask, documentCaption, documentTitle, options, retest, sendMarkdown } from './retest.js';
 import { Problem } from './state.js';
 
 export async function inlineRetest(query,call,app,current=()=>true) {
@@ -16,8 +16,8 @@ export async function inlineRetest(query,call,app,current=()=>true) {
         const id=await sendMarkdown(call,app,user,file,{temporary:true});
         if(id && current() && app.state.registered(user)) {
           answer.results.push({
-            type:'document',id:file.id,document_file_id:id,title:file.filename,
-            description:meta.title,...documentCaption(app,meta,params,file.bugTitle),
+            type:'document',id:file.id,document_file_id:id,title:documentTitle(meta,file.bugTitle),
+            description:file.filename,...documentCaption(app,meta,params,file.bugTitle),
           });
         }
       } catch(e) {

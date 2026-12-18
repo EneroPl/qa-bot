@@ -29,6 +29,10 @@ main>section{margin-top:32px}
 h2{font-size:20px;line-height:1.25;letter-spacing:-.55px;gap:10px;margin-bottom:13px}
 h2 svg{width:21px;height:21px;color:var(--group,#666a7b)}
 .bug{--group:#cc3b4b}.design{--group:#8056c4}.developer{--group:#236fbd}
+.fixed{--group:#087456}
+.fixed h2 small{color:var(--group);background:#e3f6ee}
+.fixed .priority{color:var(--muted);background:#f3f3f6}
+.fixed .media{margin-bottom:0}
 .bug{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:13px 8px}
 .bug>h2{margin:0}
 .bug>.panel{grid-column:1/-1}

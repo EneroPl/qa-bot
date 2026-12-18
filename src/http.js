@@ -175,11 +175,12 @@ export function httpServer(app) {
     const match = page ?? path.match(/^\/api\/reports\/([a-f0-9]{32})(?:\/(.*))?$/);
     check(match,'Маршрут не найден.',404);
     const [,id,part] = match;
-    const {dir,meta} = store.get(id);
+    const {dir,meta,view} = store.get(id);
     if (!get && part === 'open') return send({url:accessLink(app,user,id)});
     check(get,'Маршрут не найден.',404);
-    if (!part && page) return serve(req,res,join(dir,'index.html'),html);
+    if (!part && page) return view ? send(view('index.html'),200,html) : serve(req,res,join(dir,'index.html'),html);
     if (!part) return send(omitHash(meta));
+    if (part==='report.md' && view) return send(view(part),200,'text/markdown; charset=utf-8');
     if (['report.json','templates.json','report.md'].includes(part)) {
       return serve(req,res,join(dir,part),part.endsWith('.md')?'text/markdown; charset=utf-8':json);
     }

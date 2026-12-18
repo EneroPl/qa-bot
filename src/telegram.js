@@ -1,3 +1,10 @@
+// Only the literal parts of a message may contain Telegram markup.
+export function html(parts,...values) {
+  const escape=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const text=values.reduce((s,v,i)=>s+escape(v)+parts[i+1],parts[0]);
+  return {text,parse_mode:'HTML'};
+}
+
 // Neither HTTP diagnostics nor response bodies should end up in the log.
 export class TelegramError extends Error {
   constructor(method, code, retryAfter = 0) {

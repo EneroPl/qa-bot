@@ -196,9 +196,9 @@ async function openRetest() {
   $('choices').querySelector(':checked')?.scrollIntoView({ block:'nearest' });
 }
 
-for (const row of document.querySelectorAll('[data-item]')) {
-  row.querySelector('[data-copy]').onclick = async () => {
-    try { await copyCard(row); } catch { notice('Не удалось скопировать. Проверь доступ к буферу.'); }
+for (const button of document.querySelectorAll('[data-item] [data-copy]')) {
+  button.onclick = async () => {
+    try { await copyCard(button.closest('[data-item]')); } catch { notice('Не удалось скопировать. Проверь доступ к буферу.'); }
   };
 }
 // Saved HTML may still contain the old per-card buttons.

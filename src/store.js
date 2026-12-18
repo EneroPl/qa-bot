@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, digest, read } from './state.js';
 import { snapshot } from './planfix.js';
-import { normalize, prepare } from './report.js';
+import { isDevelopmentFix, normalize, prepare } from './report.js';
 import { render } from './render.js';
 import { bugIndex, descriptionReport, facts } from './backfill.js';
 
@@ -40,6 +40,31 @@ function resolve(state, input) {
 const dirs = (path, pattern) => !existsSync(path) ? [] :
   readdirSync(path, { withFileTypes: true }).filter(e => e.isDirectory() && pattern.test(e.name)).map(e => e.name);
 
+function counts(items) {
+  const bugs=items.filter(item=>item.kind==='bug');
+  const fixedBugs=bugs.filter(isDevelopmentFix).length;
+  return {bugs:bugs.length-fixedBugs,fixedBugs};
+}
+
+// Reports already stored with the new flags may still have the old compiled page.
+// Keep the published files immutable and rebuild only those views on demand.
+function storedReport(dir,meta) {
+  if(meta.bugs && meta.fixedBugs==null && !meta.planfixId) {
+    const source=join(dir,'report.json');
+    try {
+      const report=read(source);
+      if(report?.id===meta.id && report.items.some(isDevelopmentFix)) {
+        return {dir,meta:{...meta,...counts(report.items)},view(part) {
+          const saved=read(source);
+          const compiled=prepare(saved);
+          return part==='report.md' ? compiled.markdown : render(saved,compiled.sections);
+        }};
+      }
+    } catch { /* Keep the stored page available if a legacy report cannot be read. */ }
+  }
+  return {dir,meta};
+}
+
 export function store(state) {
   const reports = new Map(), pending = new Map();
   const digits = /^[1-9]\d{0,9}$/;
@@ -49,7 +74,7 @@ export function store(state) {
       for (const id of dirs(qa, /^[a-f0-9]{32}$/)) {
         const dir = join(qa, id);
         const meta = read(join(dir,'meta.json'));
-        if (meta?.id === id) reports.set(id, { dir, meta });
+        if (meta?.id === id) reports.set(id,storedReport(dir,meta));
       }
     }
   }
@@ -73,7 +98,7 @@ export function store(state) {
     const compiled = prepare(report);
     const page = render(report, compiled.sections);
     const meta = { id, fingerprint, rid: release.id, task: task.id, title: task.name, tag: release.tag,
-      date: report.date, bugs: report.items.filter(b => b.kind === 'bug').length, ...(sample && {sample:true}),
+      date: report.date, ...counts(report.items), ...(sample && {sample:true}),
       ...(entry && {source:'planfix',planfixId:entry.bug.id}) };
     const parent = join(state.root, release.id, task.id, 'qa');
     const dir = join(parent, id);

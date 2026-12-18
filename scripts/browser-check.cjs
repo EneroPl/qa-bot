@@ -3,9 +3,70 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {pathToFileURL} = require('node:url');
 const offline = process.argv.includes('--offline');
+async function fixedReport(browser) {
+  for(const [width,height] of [[1280,950],[390,844],[320,568]]) {
+    const phone=width<600;
+    const ctx=await browser.newContext({viewport:{width,height},isMobile:phone,hasTouch:phone,offline:true});
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',req=>{if(/^https?:/.test(req.url())) errors.push('External request');});
+    // Inspect the produced clipboard items without overwriting the user's clipboard.
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'clipboard',{value:{async write([item]){
+        const mime=item.types.includes('image/png')?'image/png':'text/plain';
+        const blob=await item.getType(mime);
+        window.copied=mime==='image/png'?blob.size:await blob.text();
+      }}});
+    });
+    await page.goto(pathToFileURL('.run/qa-bot-fixed.html').href);
+    const $=selector=>page.locator(selector);
+    const click=selector=>phone?$(selector).tap():$(selector).click();
+    const open='.bug details',fixed='.fixed details';
+    assert.equal(await $('.fixed [data-copy],.fixed [data-retest],.fixed footer').count(),0);
+    assert.equal(await $('.bug [data-copy],.design [data-copy],.developer [data-copy]').count(),3);
+    assert.equal(await $('.fixed h2 small').textContent(),'1');
+    assert.equal(await $('.bug h2 small').textContent(),'1');
+    await click(fixed+' summary');
+    assert(await $(fixed+' article').isVisible());
+    assert(await $(open+' article').isHidden());
+    assert.equal(await $(fixed+' figcaption').count(),2);
+    const img=$(fixed+' img');
+    await img.scrollIntoViewIfNeeded();
+    assert(await img.evaluate(async el=>{await el.decode();return el.naturalWidth>0;}));
+    const video=$(fixed+' video');
+    await video.scrollIntoViewIfNeeded();
+    assert(await video.evaluate(async el=>{el.muted=true;await el.play();el.pause();return el.videoWidth>0;}));
+    await click('.fixed [data-picture]');
+    await page.waitForFunction(()=>typeof window.copied==='number' && window.copied>0);
+    for(const [i,file] of ['inbox.png','invite.webm'].entries()) {
+      const download=page.waitForEvent('download');
+      await click('.fixed figure:nth-child('+(i+1)+') [download]');
+      assert.deepEqual(fs.readFileSync(await (await download).path()),fs.readFileSync('src/demo/'+file));
+    }
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await page.evaluate(()=>{document.getElementById('toast').hidden=true;window.scrollTo(0,0);});
+    await page.screenshot({path:'.run/fixed-'+width+'.png',fullPage:true});
+    await click(fixed+' summary');
+    assert(await $(fixed+' article').isHidden());
+    await click(open+' summary');
+    await click('.bug [data-copy]');
+    await page.waitForFunction(()=>typeof window.copied==='string' && window.copied.includes('высота приглашения'));
+    await click('.bug [data-retest]');
+    assert.equal(await $('#choices :checked').count(),1);
+    assert.match(await $('#preview').inputValue(),/Баг B-02/);
+    assert.doesNotMatch(await $('#preview').inputValue(),/Баг B-01/);
+    await click('#close');
+    assert.deepEqual(errors,[]);
+    await ctx.close();
+    console.log('OK: fixed and open items, controls, media, downloads and retest at '+width);
+  }
+}
 async function run() {
   const browser = await chromium.launch({channel:process.env.QA_BROWSER || 'chrome',headless:true});
   try {
+    if(process.argv.includes('--fixed')) return await fixedReport(browser);
     const ctx = await browser.newContext({permissions:['clipboard-read','clipboard-write']});
     const page = await ctx.newPage();
     page.setDefaultTimeout(5000);
