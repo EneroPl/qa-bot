@@ -104,20 +104,21 @@ export function normalize(input, task, release, id, files) {
   };
 }
 
-function fields(item, device) {
+export function reproductionFields(item, device, automatic=false) {
   const v = item.variants ?? {};
-  const specific = device === 'pc' ? v.web : v.app;
+  const specific = ['pc','mobile'].includes(device) ? v.web : ['android','ios'].includes(device) ? v.app : undefined;
   const base = { ...item, ...v.all };
   const selected = { ...specific, ...v[device] };
   const format = value => kitVariant(kitTextOnly(value), device);
   const matched = !item.platforms?.length || item.platforms.some(p => p === device || (device === 'android' && /^a\d+$/.test(p)));
-  const allowBase = matched || !!v.all;
+  const allowBase = automatic || matched || !!v.all;
+  const fact = key => automatic ? kitTextOnly(text(selected[key]) || text(base[key])) : text(selected[key]);
   const result = [
-    ['Исходное окружение', format(env(selected.environment ?? (allowBase && base.environment)))],
+    ['Исходное окружение', automatic ? '' : format(env(selected.environment ?? (allowBase && base.environment)))],
     ['Шаги воспроизведения', format(steps(selected.steps ?? (allowBase && base.steps)))],
-    ['Ожидаемый результат', text(selected.expected)],
-    ['Фактический результат', text(selected.actual)],
-    ['Воспроизведение', text(selected.reproduced)],
+    ['Ожидаемый результат', fact('expected')],
+    ['Фактический результат', fact('actual')],
+    ['Воспроизведение', fact('reproduced')],
   ];
   return result.filter(([,value]) => value);
 }
@@ -133,7 +134,7 @@ export function prepare(report) {
       ['Воспроизведение'+observed,text(base.reproduced)],
       ['Ретесты',Array.isArray(item.history) ? item.history.join('\n') : ''],
     ].filter(([,v]) => v);
-    const rows = Object.fromEntries(['pc','android','ios'].map(key => [key, fields(item,key)]));
+    const rows = Object.fromEntries(['pc','android','ios'].map(key => [key, reproductionFields(item,key)]));
     const variants = [];
     for (const [device, data] of Object.entries(rows)) {
       if (!data.length) continue;

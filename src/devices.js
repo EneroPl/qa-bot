@@ -121,7 +121,8 @@ function kitVariant(text,device){
     const label=heading.match(/^(?:(?:браузер|мобильное приложение|приложение)\s+)?(пк|pc|desktop|android|андроид|ios|iphone|ipad|веб|приложение)(?:\s*[:·]\s*(.+))?$/i);
     if(label){
       const key=label[1].toLowerCase();
-      const ok=key==='веб'?device==='pc':key==='приложение'?device!=='pc':kitMatches(key,device);
+      const ok=key==='веб'?['pc','mobile'].includes(device):
+        key==='приложение'?['android','ios'].includes(device):kitMatches(key,device);
       if(!label[2])keep=ok;
       if(ok)out.push(line);
       continue

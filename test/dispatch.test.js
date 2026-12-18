@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createState,write} from '../src/state.js';
+import {createState,read,write} from '../src/state.js';
+import {systemRetest} from '../src/systems.js';
 import {setTimeout as wait} from 'node:timers/promises';
 import {store} from '../src/store.js';
 import {scheduler,snapshot,pull} from '../src/planfix.js';
@@ -64,10 +65,9 @@ test('Только новый статус самого бага. Один фа�
   assert.equal(snap.tasks[0].tests[0].tester.id,'user:1');
   app.dispatch.configure(owner,'user:1');
   app.dispatch.configure(202,'user:2');
-  app.dispatch.setting(owner,'device','ios');
-  app.dispatch.setting(owner,'frontend','develop');
   await report([
-    {title:'Перенос даты',actual:'Точный факт',variants:{ios:{steps:['На iPhone']}}},
+    {title:'Перенос даты',actual:'Точный факт',systems:[{platform:'ios',deviceType:'phone',environment:'develop'}],
+      variants:{ios:{steps:['На iPhone']},pc:{steps:['Нажать мышкой']}}},
     {title:'Календарь',actual:'Скрытый факт'},
   ]);
   rows[3].status.name='В ретест';
@@ -84,11 +84,13 @@ test('Только новый статус самого бага. Один фа�
   await flush(); await flush(); await flush();
   assert.equal(sent.length,2);
   const first=sent.find(s=>s.user===owner);
-  assert.equal(first.name,'retest-901-ios-develop.md');
+  assert.equal(first.name,'retest-901.md');
+  assert.match(first.text,/Фронтенд — develop/);
   assert.match(first.text,/Точный факт/);
   assert.match(first.text,/На iPhone/);
   assert.match(first.text,/Проверить высоту/);
-  assert.doesNotMatch(first.text,/Скрытый факт|Не отправлять|Чужой баг/);
+  assert.doesNotMatch(first.text,/Скрытый факт|Не отправлять|Чужой баг|Нажать мышкой/);
+  assert.doesNotMatch(first.text.split('Planfix №905')[1],/develop|iPhone|iOS/);
   assert.equal(first.markup.inline_keyboard[0].length,2);
   const second=sent.find(s=>s.user===202);
   assert.match(second.text,/Чужой баг/);
@@ -100,6 +102,68 @@ test('Только новый статус самого бага. Один фа�
   rows[0].status.name='В ретест'; await sync(); await flush();
   assert.equal(sent.length,3);
   assert.doesNotMatch(sent[2].text,/Проверить высоту/);
+});
+
+test('Каждый баг получает свои systems, отложенная отправка после обновления игнорирует старые настройки',async t=>{
+  const {app,report,rows,sync,flush,init,sent}=await setup(t);
+  app.dispatch.configure(owner,'user:1');
+  const pixel={platform:'android',deviceType:'phone',model:'Pixel 7',os:'Android',osVersion:'14',
+    environment:'develop',backendEnvironment:'stage',appVersion:'5.0',build:'119',locale:'ru-RU'};
+  await report([
+    {title:'Перенос даты',actual:'Перенос',systems:[pixel,{...pixel,model:'Pixel 9',osVersion:'16'},pixel,
+      {platform:'ios',deviceType:'tablet',model:'iPad',environment:'custom',branch:'feature/date'}],
+      variants:{pc:{steps:['Клик мышью']},android:{steps:['Задать ширину окна 375 px.','Коснуться даты.']},
+        ios:{steps:['Свайп на iPad']}}},
+    {title:'Высота',actual:'Переполнение',systems:[{platform:'pc',deviceType:'desktop',os:'Windows',osVersion:'11',
+      browser:'Chrome',browserVersion:'150',environment:'stage',backendEnvironment:'canary',viewport:{width:1280,height:720}}],
+      variants:{web:{steps:['Войти в браузере']},app:{steps:['Войти в приложении']}}},
+  ]);
+  rows[0].status.name='На тест'; rows[1].status.name='В ретест';
+  await sync();
+  const path=join(app.state.root,'dispatch.json');
+  const legacy=read(path);
+  legacy.users[0].params={device:'pc',frontend:'old-front',backend:'old-back'};
+  write(path,legacy);
+  init();
+  app.dispatch.scan();
+  assert.equal(read(path).users[0].params,undefined);
+  await flush();
+  assert.equal(sent.length,1);
+  const [head,first,second]=sent[0].text.split(/\*\*Planfix №\d+/);
+  assert.doesNotMatch(head,/Фронтенд|Бэкенд|Android|iOS/);
+  assert.doesNotMatch(sent[0].text,/old-front|old-back|375 px|Клик мышью|Войти в приложении/);
+  assert.equal(first.match(/Pixel 7/g).length,1);
+  assert.equal(first.match(/Коснуться даты/g).length,1);
+  assert.match(first,/Android 14.*5\.0.*119.*ru-RU.*Фронтенд — develop.*Бэкенд — stage/);
+  assert.match(first,/Pixel 9.*Android 16/);
+  assert.match(first,/iPad.*ветка feature\/date/);
+  assert.match(first,/Свайп на iPad/);
+  assert.doesNotMatch(first,/Chrome|canary|1280/);
+  assert.match(second,/Windows 11.*Chrome 150.*1280×720.*Фронтенд — stage.*Бэкенд — canary/);
+  assert.match(second,/Войти в браузере/);
+  assert.doesNotMatch(second,/Pixel|iPad|develop|feature\/date/);
+});
+
+test('Мобильный веб, приложения и API получают только подходящие шаги и материалы',()=>{
+  const bug={id:'B-1',title:'Ошибка',actual:'Сбой',steps:'Общий шаг',
+    variants:{app:{steps:'Шаг приложения'},web:{steps:'Шаг браузера'},pc:{steps:'Шаг ПК'},ios:{steps:'Шаг iOS'}},
+    attachments:['android','ios','web','app','all','pc'].map(device=>({device,name:device+'.png',label:device}))};
+  const generate=platform=>systemRetest({...bug,systems:[{platform,deviceType:'unknown'}]});
+  const mobile=generate('mobile');
+  assert.match(mobile,/Мобильный веб/);
+  assert.match(mobile,/Шаг браузера/);
+  assert.match(mobile,/web\.png/);
+  assert.doesNotMatch(mobile,/Шаг ПК|Шаг iOS|Шаг приложения|(?:android|ios|pc|app)\.png/);
+  const ios=generate('ios');
+  assert.match(ios,/Шаг iOS/);
+  assert.match(ios,/ios\.png/);
+  assert.match(ios,/app\.png/);
+  assert.doesNotMatch(ios,/Шаг браузера|(?:android|pc|web)\.png/);
+  for(const text of [generate('backend'),generate('unknown'),systemRetest(bug)]) {
+    assert.match(text,/Общий шаг/);
+    assert.match(text,/all\.png/);
+    assert.doesNotMatch(text,/Шаг браузера|Шаг приложения|Шаг iOS|Шаг ПК|(?:android|ios|web|pc|app)\.png|Фронтенд|Бэкенд/);
+  }
 });
 
 test('Уже готовые баги, переназначение, несколько исполнителей и выключение не рассылают отчёты',async t=>{
@@ -198,8 +262,12 @@ test('Личные настройки для обычного привязанн
   await click('enable:1',303); await click('enable:1',202,'group');
   assert.equal(app.dispatch.profile(303),undefined);assert.equal(app.dispatch.profile(202),undefined);
   await click('confirm:1'); assert.equal(app.dispatch.profile(202),undefined);
-  await click('enable:1'); await click('set:device:android');
-  assert.equal(app.dispatch.profile(202).params.device,'android');
+  for(const action of ['enable:1','field:device','set:device:android','field:frontend','set:backend:stage']) {
+    const menu=await click(action);
+    assert.deepEqual(buttons(menu),['v2:dispatch:choose','v2:dispatch:off']);
+    assert.doesNotMatch(menu.text,/Устройство|Фронтенд|Бэкенд/);
+  }
+  assert.equal(app.dispatch.profile(202).params,undefined);
   await click('off');
   assert.equal(app.dispatch.profile(202),undefined);
 });

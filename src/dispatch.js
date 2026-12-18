@@ -6,9 +6,6 @@ import { accessLink } from './http.js';
 
 const phase=status=>String(status).trim().replace(/\s+/g,' ').toLowerCase();
 const ready=new Set(['на тест','в ретест']);
-const devices={none:'Не указано',all:'Все',pc:'ПК',android:'Android',ios:'iOS'};
-const environments={none:'Не указано',canary:'canary',stage:'stage',develop:'develop'};
-const fields={device:['Устройство',devices],frontend:['Фронтенд',environments],backend:['Бэкенд',environments]};
 
 function current(state) {
   const people=new Map(), events=new Map(), tasks=new Map(), known=new Set();
@@ -41,6 +38,8 @@ export function dispatcher(app,clock=Date.now) {
   const {state,store}=app;
   const path=join(state.root,'dispatch.json');
   let data=read(path,{users:[],seen:null,pending:[]});
+  // The startup scan persists the migration without resetting subscriptions or pending deliveries.
+  for(const link of data.users) delete link.params;
   let timer,call,running;
   const save=next=>{write(path,next);data=next;};
   const profile=user=>data.users.find(row=>row.user===user);
@@ -54,17 +53,10 @@ export function dispatcher(app,clock=Date.now) {
       check(!users.some(u=>u.employee===employee),
         'Этот сотрудник уже подключён к другому аккаунту Telegram.');
       if(profile(user)?.employee===employee) return;
-      users.push({user,employee,name:active.people.get(employee),params:{}});
+      users.push({user,employee,name:active.people.get(employee)});
     }
     save({...data,users,seen:data.seen??[...active.events.keys()],known:data.known??[...active.known],
       pending:data.pending.filter(p=>p.user!==user && state.registered(p.user))});
-  }
-  function setting(user,field,value) {
-    const link=profile(user);
-    check(link && state.registered(user),'Сначала выбери исполнителя.',403);
-    check(Object.hasOwn(fields,field) && Object.hasOwn(fields[field][1],value),'Неизвестная настройка.');
-    const params={...link.params,[field]:value==='none'?undefined:value};
-    save({...data,users:data.users.map(row=>row===link?{...link,params}:row)});
   }
   function valid(p,events) {
     const entry=events.get(p.key);
@@ -104,7 +96,7 @@ export function dispatcher(app,clock=Date.now) {
     if(rows.length) {
       try {
         const {task,release}=rows[0];
-        const {file,report,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug),profile(first.user).params);
+        const {file,report,matched}=assignedRetest(store,release,task,rows.map(r=>r.bug));
         const sources=matched ? 'По отчёту QA — '+matched+' из '+rows.length : 'По описаниям из Planfix';
         const caption='Ретест · '+release.tag+' · №'+task.id+'\n'+task.name.slice(0,350)+
           '\nБагов для проверки — '+rows.length+' · '+sources;
@@ -133,17 +125,16 @@ export function dispatcher(app,clock=Date.now) {
     scan();
     return ()=>{clearTimeout(timer);call=null;};
   }
-  return {profile,people,configure,setting,scan,start,flush};
+  return {profile,people,configure,scan,start,flush};
 }
 
 const button=(text,arg)=>({text,callback_data:'v2:dispatch:'+arg});
 const view=(text,rows)=>({text,reply_markup:{inline_keyboard:rows}});
 export const dispatchButton=()=>button('Автоматический ретест','open');
 
-export function dispatchMenu(dispatch,user,[action,option,value]) {
+export function dispatchMenu(dispatch,user,[action,option]) {
   if(action==='off') dispatch.configure(user,null);
   if(action==='enable') dispatch.configure(user,'user:'+option);
-  if(action==='set') dispatch.setting(user,option,value);
   const target=dispatch.profile(user);
   const back=[button('‹ Назад','home')];
   if(action==='choose') {
@@ -164,15 +155,8 @@ export function dispatchMenu(dispatch,user,[action,option,value]) {
     return view('Получать в этот чат файлы для '+name+' (user:'+option+')? Пришлю только новые переходы багов после подключения.',
       [[button('Это я, включить','enable:'+option)],back]);
   }
-  if(action==='field' && Object.hasOwn(fields,option) && target) {
-    const [title,choices]=fields[option];
-    return view(title+' для автоматических ретестов',[
-      ...Object.entries(choices).map(([key,name])=>[button(name,'set:'+option+':'+key)]),back]);
-  }
-  const info='Когда баг перейдёт в «На тест» или «В ретест», после синхронизации пришлю .md в этот чат. '+
-    'Баги одной задачи объединю. Если связи с отчётом нет, возьму описание из Planfix.';
-  if(!target) return view('Автоматический ретест выключен.\n\n'+info,[[button('Выбрать себя в Planfix','choose')]]);
-  return view('Автоматический ретест включён · '+target.name+'\n\n'+info,[
-    ...Object.entries(fields).map(([key,[title,choices]])=>[button(title+' · '+choices[target.params[key]??'none'],'field:'+key)]),
+  if(!target) return view('Автоматический ретест выключен.\n\nПосле перехода бага в «На тест» или «В ретест» пришлю .md с условиями проверки из отчёта.',
+    [[button('Выбрать себя в Planfix','choose')]]);
+  return view('Автоматический ретест включён · '+target.name,[
     [button('Сменить сотрудника','choose'),button('Выключить','off')]]);
 }
