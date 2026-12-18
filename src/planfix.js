@@ -16,6 +16,19 @@ const label = v => {
 };
 export const snapshot = (state, id) => read(join(state.root, number(id), 'release.json'), null);
 
+// A bug may be assigned to a developer. Only the direct QA task identifies the tester.
+function tester(group) {
+  if (!Array.isArray(group?.users) || group.users.length!==1) return;
+  for (const [key,value] of Object.entries(group)) {
+    if (key!=='users' && (Array.isArray(value) ? value.length : value)) return;
+  }
+  const person=group.users[0];
+  const id=person?.id ?? person;
+  if (typeof id!=='string' || !/^user:[1-9]\d{0,14}$/.test(id)) return;
+  const name=typeof person.name==='string' ? person.name.replace(/\s+/g,' ').trim().slice(0,100) : '';
+  return {id,name};
+}
+
 export function branches(root, rows, tag) {
   const children = new Map(), seen = new Set([String(root)]);
   for (const row of rows) {
@@ -25,6 +38,7 @@ export function branches(root, rows, tag) {
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push({
       id, parent, name: label(row.name), status: label(row.status?.name),
+      ...(parent===String(root) && {tester:tester(row.assignees)}),
       ...(bug.test(row.name) && { description: String(row.description ?? '').replace(/<(br|p|li|div)\b[^>]*>/gi, '\n')
         .replace(/<[^>]*>/g, '').trim().slice(0, 16000) }),
     });
@@ -58,7 +72,7 @@ export function planfixClient({ QA_PLANFIX_ORIGIN, QA_PLANFIX_TOKEN, QA_PLANFIX_
     next = Date.now() + 1100;
     const tree = offset !== undefined;
     const body = tree ? JSON.stringify({
-      fields: 'id,name,parent,status,description', offset, pageSize: 100,
+      fields: 'id,name,parent,status,description,assignees', offset, pageSize: 100,
       filters: [{ type: 307, operator: 'equal', value: Number(number(id)) }],
     }) : undefined;
     // Only these two read operations. No redirects or user-provided API paths.
@@ -111,7 +125,10 @@ export function trackedTasks(state) {
   return [...tasks.values()];
 }
 
-export async function pull(id, request) {
+export async function pull(id, fetchPage) {
+  const start=performance.now();
+  let requests=0;
+  const request=(...args)=>{requests++; return fetchPage(...args);};
   const release = await request(id);
   check(number(release?.id) === id, 'Не совпал ID релиза.', 502);
   const tag = label(release.name).match(/^(?:релиз|release)?\s*v?\s*(\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][\w.-]{1,32})?)(?:(?:\s*,\s*|\s+)на\s+проде\s+с\s+\d{1,2}[./-]\d{1,2}[./-]\d{4}(?:\s+(?:в\s+)?\d{1,2}:\d{2}(?::\d{2})?)?)?$/i);
@@ -127,7 +144,7 @@ export async function pull(id, request) {
     const rows = await descendants(task,request);
     result.tasks.push({ id: task, name: label(member.name), ...branches(task, rows, result.tag) });
   }
-  return { ...result, updated: new Date().toISOString() };
+  return { ...result, schema:2, updated: new Date().toISOString(), requests, durationMs: Math.round(performance.now()-start) };
 }
 
 function persist(state,release) {
@@ -140,7 +157,7 @@ function persist(state,release) {
   write(join(root,'release.json'),release);
 }
 
-export function scheduler(state, request, clock=Date.now) {
+export function scheduler(state, request, clock=Date.now, changed=()=>{}) {
   const jobs = new Map();
   const retryAfter = new Map();
   let tail = Promise.resolve();
@@ -159,6 +176,7 @@ export function scheduler(state, request, clock=Date.now) {
       const release = await pull(id,request);
       persist(state,release);
       state.track(user,id,true);
+      changed();
       return release;
     });
   }
@@ -173,6 +191,7 @@ export function scheduler(state, request, clock=Date.now) {
       if(saved?.updated) Object.assign(task,{status:saved.status,updated:saved.updated});
     }
     persist(state,release);
+    changed();
     retryAfter.delete(id);
     return release;
   }
@@ -194,11 +213,12 @@ export function scheduler(state, request, clock=Date.now) {
       const rows=tree ? await descendants(id,request) : null;
       for(const release of releases) {
         const task=release.tasks.find(t=>t.id===id);
-        Object.assign(task,info,tree ? branches(id,rows,release.tag) : {});
+        Object.assign(task,info,tree ? {...branches(id,rows,release.tag),treeUpdated:info.updated} : {});
       }
       for(const release of releases) {
         if(state.releases().includes(release.id)) persist(state,release);
       }
+      if(tree) changed();
       return info;
     });
   }
@@ -206,7 +226,9 @@ export function scheduler(state, request, clock=Date.now) {
   function due(id) {
     const data = snapshot(state,id);
     if (isClosed(data?.status)) return Infinity;
-    return Math.max((Date.parse(data?.updated)||0)+interval,retryAfter.get(id)||0,quotaPause);
+    // Upgrade old active snapshots once, including assignees needed by the dispatcher.
+    const next=data?.schema===2 ? (Date.parse(data.updated)||0)+interval : 0;
+    return Math.max(next,retryAfter.get(id)||0,quotaPause);
   }
   function runScheduled() {
     return enqueue('auto',async()=>{

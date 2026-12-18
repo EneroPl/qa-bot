@@ -4,6 +4,7 @@ import { createState, check } from './state.js';
 import { planfixClient, scheduler } from './planfix.js';
 import { store } from './store.js';
 import { httpServer } from './http.js';
+import { dispatcher } from './dispatch.js';
 
 export async function startService(env, request) {
   const origin = env.QA_ORIGIN;
@@ -13,8 +14,12 @@ export async function startService(env, request) {
   const state = createState(resolve(env.QA_DATA || 'data'),String(env.QA_OWNER_ID));
   const api = request ?? (env.QA_PLANFIX_TOKEN ? planfixClient(env) : null);
   const revision = /^[a-f0-9]{40}$/.test(env.QA_REVISION ?? '') ? env.QA_REVISION : undefined;
-  const app = { state, origin, revision, store:store(state), sync:api ? scheduler(state,api) : null,
+  const app = { state, origin, revision, store:store(state), sync:null,
     planfixOrigin:env.QA_PLANFIX_ORIGIN && new URL(env.QA_PLANFIX_ORIGIN).origin };
+  if(api) {
+    app.dispatch=dispatcher(app);
+    app.sync=scheduler(state,api,Date.now,app.dispatch.scan);
+  }
   const server = httpServer(app);
   const port = Number(env.QA_PORT || new URL(origin).port || 18980);
   server.listen(port, '127.0.0.1');

@@ -3,6 +3,7 @@ import { commandNames } from './catalog.js';
 import { snapshot, trackedTasks } from './planfix.js';
 import { accessLink } from './http.js';
 import { byTask, candidates, options, retest, sendMarkdown, usage } from './retest.js';
+import { dispatchButton, dispatchMenu } from './dispatch.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
@@ -17,7 +18,8 @@ function picker(app,cmd,page=0) {
   if(cmd==='sync') {
     items=app.state.releases().reverse().map(id=>{
       const r=snapshot(app.state,id);
-      return {id,name:r ? r.tag+' · '+r.status : 'Релиз'};
+      const duration=r?.durationMs!=null?' · '+(r.durationMs/1000).toFixed(1)+' с':'';
+      return {id,name:r ? r.tag+' · '+r.status+duration : 'Релиз'};
     });
     title='Какой релиз обновить вместе с задачами?';
   } else if(cmd==='sync_task') {
@@ -58,7 +60,8 @@ async function refresh(app,user,cmd,id,send) {
     }
     const row=release ? await sync.refreshOne(user,id) : await sync.add(user,id);
     return (release?'Обновлён':'Добавлен')+' релиз '+row.tag+' · №'+row.id+
-      '\n'+row.status+' · Задач — '+row.tasks.length;
+      '\n'+row.status+' · Задач — '+row.tasks.length+
+      '\nЗагрузка — '+(row.durationMs/1000).toFixed(1)+' с · Запросов — '+row.requests;
   })().catch(e=>e instanceof Problem ? e.message : 'Проверка Planfix не удалась. Повтори позже.')
     .then(text=>state.registered(user) && send({text}))
     .catch(()=>console.warn('Не удалось доставить результат обновления.'))
@@ -103,11 +106,11 @@ export async function command(update,call,app) {
       args=rest;
       if(cmd==='start' && dm) {
         if(!paired) return showCode(false);
-
+        if(args[0]==='dispatch' && app.dispatch) return send(dispatchMenu(app.dispatch,user,['home']));
         if(args[0]==='retest') return send(picker(app,'retest'));
         if(args[0]!=='demo') return send({text:'Привет! QA Kit подключён.\n\n/sync — обновить релиз или задачу\n/sync_task — обновить только задачу\n/retest — подготовить запрос на ретест\n/user_id и /chat_id — показать ID\n\nПопробуй /retest 901 или в любом чате @'+
           app.username+' 901\n\nСервер · '+app.origin,
-          ...keyboard([[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','rotate')]])});
+          ...keyboard([...(app.dispatch?[[dispatchButton()]]:[]),[button('Учебный ретест','retest:901')],[button('Подключить другое устройство','rotate')]])});
         cmd='retest';
         args=['901'];
       }
@@ -118,6 +121,11 @@ export async function command(update,call,app) {
     }
     if(!dm) return send({text:'Открой бота в личном чате. Для ретеста здесь укажи номер задачи после @'+app.username+'.'});
 
+    if(q && cmd==='dispatch' && app.dispatch) {
+      const body=dispatchMenu(app.dispatch,user,args);
+      if(args[0]==='open') return send(body);
+      return call('editMessageText',{chat_id:chat,message_id:msg.message_id,...body});
+    }
     if(q && cmd==='page' && numbered.includes(args[0]) && /^\d{1,7}$/.test(args[1])) {
       return call('editMessageText',{chat_id:chat,message_id:msg.message_id,...picker(app,args[0],Number(args[1]))});
     }

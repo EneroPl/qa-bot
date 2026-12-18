@@ -18,16 +18,18 @@ try {
   if (info.url) throw new Error('Подключён webhook. Настройки не менялись, опрос остановлен.');
   if (!process.argv.includes('--check')) {
     const app = await startService(process.env);
-    let stopSync;
+    let stopSync,stopDispatch;
     try {
       await app.store.ensureSample();
       app.username=me.username;
       startMenuSync(call,app,signal);
+      stopDispatch=app.dispatch?.start(call);
       stopSync = app.sync?.start();
       console.log('Бот запущен. Остановка — Ctrl+C.');
       await poll(call, signal, app);
     } finally {
       stopSync?.();
+      stopDispatch?.();
       app.close();
     }
   }
