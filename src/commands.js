@@ -4,6 +4,7 @@ import { snapshot, trackedTasks } from './planfix.js';
 import { byTask, candidates, documentCaption, options, retest, sendMarkdown, usage } from './retest.js';
 import { dispatchButton, dispatchMenu, reportButtons } from './dispatch.js';
 import { html } from './telegram.js';
+import { statsMessage } from './stats.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
@@ -142,6 +143,7 @@ ${note}
         if(args[0]!=='demo') return send({...html`<b>QA Kit подключён</b>
 
 /retest — подготовить файл для ретеста
+/stats — сравнить качество релизов
 /sync — обновить релиз или задачу
 /sync_task — обновить задачу без подзадач
 
@@ -165,6 +167,10 @@ ${note}
 <b>Ретест в этом чате</b>
 Введи @${app.username} и номер задачи или бага.`);
 
+    if(cmd==='stats'){
+      const body=statsMessage(app,user,args);
+      return q?call('editMessageText',{chat_id:chat,message_id:msg.message_id,...body}):send(body);
+    }
     if(q && cmd==='dispatch' && app.dispatch) {
       const body=dispatchMenu(app.dispatch,user,args);
       if(args[0]==='open') return send(body);

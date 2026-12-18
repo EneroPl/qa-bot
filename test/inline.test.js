@@ -139,9 +139,9 @@ test('901 ios develop выдаёт один .md без замены на тек�
   assert.equal(result.description,'retest-901-ios-develop.md');
   assert.equal(result.document_file_id,'stored-'+result.description);
   assert.equal(result.type,'document');
-  assert.equal(result.caption,result.title+'\nЗадача №901 · Учебный пример · 2 бага\n\niOS · Фронтенд — develop');
+  assert.equal(result.caption,'Задача разработки №901 · Учебный пример\n'+result.title+'\n\nНа ретест — 2 бага\n\niOS · Фронтенд — develop');
   assert.deepEqual(result.caption_entities,[
-    {type:'bold',offset:0,length:result.title.length},
+    {type:'bold',offset:0,length:'Задача разработки №901'.length},
     {type:'code',offset:result.caption.lastIndexOf('develop'),length:7}
   ]);
   assert(!('input_message_content' in result));
@@ -188,10 +188,9 @@ test('Номер бага в inline и /retest выбирает один пун�
   assert.equal(result.description,'retest-904-ios-develop.md');
   const {caption,caption_entities:entities}=result;
   const links=entities.filter(e=>e.type==='text_link');
-  assert.equal(caption,result.title+'\nv0.9.0 · №901 · Уведомления о переносе встреч в Инбоксе\n\niOS · Фронтенд — develop');
-  assert(!caption.includes('Задача'));
-  assert.deepEqual(entities.find(e=>e.type==='bold'),{type:'bold',offset:0,length:result.title.length});
-  assert.deepEqual(links.map(v=>caption.slice(v.offset,v.offset+v.length)),[result.title,'№901 · Уведомления о переносе встреч в Инбоксе']);
+  assert.equal(caption,'Баг №904\nдата на второй строке\n\nЗадача разработки №901 · v0.9.0\nУведомления о переносе встреч в Инбоксе\n\niOS · Фронтенд — develop');
+  assert.deepEqual(entities.find(e=>e.type==='bold'),{type:'bold',offset:0,length:'Баг №904'.length});
+  assert.deepEqual(links.map(v=>caption.slice(v.offset,v.offset+v.length)),['дата на второй строке','Уведомления о переносе встреч в Инбоксе']);
   assert.deepEqual(links.map(v=>v.url),['https://example.planfix.ru/task/904','https://example.planfix.ru/task/901']);
   assert.equal((await query('904 ios develop')).results[0].caption,caption);
   const [response]=await say('/retest 904 ios develop');
@@ -208,7 +207,9 @@ test('Номер бага в inline и /retest выбирает один пун�
   const [all]=await say('/retest 901 ios develop');
   const taskLinks=JSON.parse(all.body.get('caption_entities')).filter(e=>e.type==='text_link');
   assert.deepEqual(taskLinks.map(l=>l.url),[links[1].url]);
-  assert.match(all.body.get('caption'),/\nЗадача №901 · v0\.9\.0 · 2 бага/);
+  const taskCaption=all.body.get('caption');
+  assert.match(taskCaption,/^Задача разработки №901 · v0\.9\.0\n.*\n\nНа ретест — 2 бага/);
+  assert.equal(taskCaption.slice(taskLinks[0].offset,taskLinks[0].offset+taskLinks[0].length),'Уведомления о переносе встреч в Инбоксе');
   assert.match(await all.body.get('document').text(),/PF-904[\s\S]*PF-905/);
   const id=await app.store.save(user,null,{task:'901',checks:[{name:'Тест',cells:{ios:'fail'}}],
     issues:[{title:'Обновили название',planfixId:904,actual:'Наблюдение из QA'},
@@ -233,10 +234,25 @@ test('Один баг в основной задаче не меняет тип 
   await app.store.backfill({bug,revision,summary:'Пример'});
   const [task]=(await query('901')).results;
   assert.equal(task.title,'Уведомления о переносе встреч в Инбоксе');
-  assert.equal(task.caption,task.title+'\nЗадача №901 · v0.9.0 · 1 баг');
+  assert.equal(task.caption,'Задача разработки №901 · v0.9.0\n'+task.title+'\n\nНа ретест — 1 баг');
   const [single]=(await query('904')).results;
   assert.equal(single.title,'Баг №904 · дата на второй строке');
-  assert.equal(single.caption,single.title+'\nv0.9.0 · №901 · '+task.title);
+  assert.equal(single.caption,'Баг №904\nдата на второй строке\n\nЗадача разработки №901 · v0.9.0\n'+task.title);
+});
+
+test('Блок задачи разработки совпадает по тексту, разметке и ссылке в обоих ретестах',()=>{
+  const app={planfixOrigin:'https://example.planfix.ru'};
+  const meta={task:'901',tag:'v0.9.0',title:'📅 Календарь',bugs:2};
+  const task=documentCaption(app,meta);
+  const bug=documentCaption(app,{...meta,bugId:'904'},{},'Bug: 🗓 Перенос даты');
+  const block=task.caption.split('\n\n')[0];
+  const offset=bug.caption.indexOf(block);
+  assert.equal(bug.caption.split('\n\n')[1],block);
+  assert.equal(bug.caption.split(meta.tag).length,2);
+  assert.deepEqual(bug.caption_entities.filter(e=>e.offset>=offset)
+    .map(e=>({...e,offset:e.offset-offset})),task.caption_entities);
+  assert.deepEqual(task.caption_entities.map(e=>[e.type,task.caption.slice(e.offset,e.offset+e.length)]),
+    [['bold','Задача разработки №901'],['text_link',meta.title]]);
 });
 
 test('Длинные заголовки с эмодзи не сдвигают ссылки и не превращают текст в разметку',()=>{
@@ -248,21 +264,21 @@ test('Длинные заголовки с эмодзи не сдвигают с
   assert(result.caption.isWellFormed());
   assert.equal(result.parse_mode,undefined);
   const [bug,task]=result.caption_entities.filter(e=>e.type==='text_link');
-  assert.equal(result.caption.slice(0,bug.length),result.caption.split('\n')[0]);
-  assert(result.caption.startsWith('Баг №222 · 🦊'));
-  assert.equal(result.caption.slice(task.offset,task.offset+task.length),result.caption.split('\n')[1].slice('v1.0.0 · '.length));
-  assert(result.caption.slice(task.offset).startsWith('№111 · ✨ [A] <B> & 🦊'));
+  assert.equal(result.caption.slice(bug.offset,bug.offset+bug.length),result.caption.split('\n')[1]);
+  assert(result.caption.startsWith('Баг №222\n🦊'));
+  assert.equal(result.caption.slice(task.offset,task.offset+task.length),result.caption.split('\n')[4]);
+  assert(result.caption.slice(task.offset).startsWith('✨ [A] <B> & 🦊'));
 });
 
 test('Подпись ретеста сохраняет только переданные параметры и согласует число багов',()=>{
   const meta={task:'111',tag:'v1.0.0',title:'🗂 Списки'};
   for(const [bugs,form] of [[1,'баг'],[2,'бага'],[5,'багов'],[11,'багов'],[21,'баг'],[114,'багов']]){
     const result=documentCaption({},{...meta,bugs});
-    assert.equal(result.caption,'🗂 Списки\nЗадача №111 · v1.0.0 · '+bugs+' '+form);
+    assert.equal(result.caption,'Задача разработки №111 · v1.0.0\n🗂 Списки\n\nНа ретест — '+bugs+' '+form);
   }
   const {caption,caption_entities:entities}=documentCaption({},{...meta,bugs:2},options(['-','stage']));
   assert(caption.endsWith('\n\nБэкенд — stage'));
-  assert.deepEqual(entities.map(e=>caption.slice(e.offset,e.offset+e.length)),[meta.title,'stage']);
+  assert.deepEqual(entities.map(e=>caption.slice(e.offset,e.offset+e.length)),['Задача разработки №111','stage']);
 });
 
 test('Большой ретест выдаётся файлом без потери текста. Новая чистая проверка снимает задачу с выбора',async t=>{

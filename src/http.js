@@ -3,11 +3,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createReadStream, statSync, existsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
-import { check, Problem, read } from './state.js';
+import { check, Problem, read, digest } from './state.js';
 import { mediaFile, mediaTypes } from './store.js';
 import { snapshot } from './planfix.js';
+import { qualityData } from './stats.js';
 
 const root = fileURLToPath(new URL('../web/', import.meta.url));
+// The shared proxy routes /r/<32 hex>/... to this service. No public data in the URL.
+const statsPath='/r/'+digest('qa-bot/quality').slice(0,32)+'/stats/';
 const MB = 1024 ** 2;
 const json = 'application/json; charset=utf-8';
 const html = 'text/html; charset=utf-8';
@@ -84,8 +87,10 @@ export function httpServer(app) {
       res.writeHead(status,{'Content-Type':mime});
       res.end(mime === json ? JSON.stringify(value) : value);
     };
-    const setSession = ({ report, session }) => {
-      res.setHeader('Set-Cookie',cookie+'='+session+'; Path=/r/; HttpOnly; SameSite=Lax; Max-Age=28800'+(secure?'; Secure':''));
+    const setSession = ({ report, session, stats }) => {
+      const scope=stats?statsPath:'/r/';
+      res.setHeader('Set-Cookie',cookie+'='+session+'; Path='+scope+'; HttpOnly; SameSite=Lax; Max-Age=28800'+(secure?'; Secure':''));
+      if(stats)return statsPath+'?release='+stats;
       return '/r/' + report + '/';
     };
     res.setHeader('Cache-Control','private, no-store');
@@ -108,7 +113,7 @@ export function httpServer(app) {
       res.writeHead(302,{Location:'/r/' + app.demo.id + '/'});
       return res.end();
     }
-    if (get && path === '/open') return send('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>QA Bot</title><body>Открываю отчёт…<script type="module" src="/open.js"></script></body></html>',200,html);
+    if (get && path === '/open') return send('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>QA Bot</title><body>Открываю QA Bot…<script type="module" src="/open.js"></script></body></html>',200,html);
     if (get && ['/open.js','/report.js','/report.css'].includes(path)) {
       return serve(req,res,join(root,path.slice(1)),path.endsWith('.css')?'text/css':'text/javascript');
     }
@@ -127,11 +132,19 @@ export function httpServer(app) {
       return send({ path:setSession(state.enter(data?.ticket)) });
     }
 
-    // Browser cookies only grant read access to report pages and their files.
+    // The stats session is disjoint from report sessions, even if the cookie is copied.
     const page = path.match(/^\/r\/([a-f0-9]{32})\/(.*)$/);
     let user;
     if (get && page) {
       const key = req.headers.cookie?.split(/;\s*/).find(v => v.startsWith(cookie+'='))?.slice(cookie.length+1);
+      if(path.startsWith(statsPath)){
+        state.session(key,true);
+        const file=path.slice(statsPath.length);
+        if(!file)return serve(req,res,join(root,'stats.html'),html);
+        if(file==='data')return send(qualityData(app));
+        check(['stats.js','stats-model.js','stats.css'].includes(file),'Файл не найден.',404);
+        return serve(req,res,join(root,file),file.endsWith('.css')?'text/css':'text/javascript');
+      }
       if (app.demo && page[1] === app.demo.id && !page[2]) {
         setSession(state.enter(state.ticket(app.demo.user, app.demo.id)));
         user = app.demo.user;
@@ -163,6 +176,9 @@ export function httpServer(app) {
       } finally { uploads--; }
     }
     if (get && path === '/api/reports') return send(store.list().slice(0,50).map(omitHash));
+    if (get && path === '/api/releases' && new URL(req.url,origin).searchParams.get('view')==='stats') {
+      return send(qualityData(app));
+    }
     if (get && path === '/api/releases') return send(state.releases().map(id => {
       const data = snapshot(state,id);
       return {id,tag:data?.tag,status:data?.status,updated:data?.updated,durationMs:data?.durationMs,requests:data?.requests,

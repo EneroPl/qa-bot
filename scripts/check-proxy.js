@@ -75,7 +75,19 @@ try {
   assert.equal((await call(path)).status,401);
   assert.match(await (await call(path,{headers:{cookie}})).text(),/<!doctype html>/i);
   assert.equal((await call(path+'report.md',{headers:{cookie}})).status,200);
-  console.log('QA Bot proxy, pairing, report submission, receipt, session and legacy routes OK');
+  const statsEntry=await send('/api/session',{ticket:app.state.statsTicket(owner,'800')},{origin});
+  const statsPath=(await statsEntry.json()).path.split('?')[0];
+  const statsCookie=statsEntry.headers.get('set-cookie').split(';')[0];
+  const headers={cookie:statsCookie+'; '+cookie};
+  assert.equal((await call(statsPath+'data',{headers:{cookie}})).status,401);
+  assert.equal((await call(path,{headers:{cookie:statsCookie}})).status,401);
+  for(const asset of ['','stats-model.js','stats.js','stats.css']){
+    assert.equal((await call(statsPath+asset,{headers})).status,200,asset);
+  }
+  const stats=await (await call(statsPath+'data',{headers})).json();
+  assert.equal(stats.releases[0].bugs.length,1);
+  assert.deepEqual(await (await call('/api/releases?view=stats',{headers:auth})).json(),stats);
+  console.log('QA Bot proxy, pairing, report submission, receipt, isolated stats, session and legacy routes OK');
 } finally {
   if (proxy && proxy.exitCode===null) {
     const ended=once(proxy,'exit');

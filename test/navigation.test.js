@@ -44,7 +44,7 @@ test('Только /start до обмена. Устаревшие команды
   for(const cmd of ['/menu','/help','/revoke','/device','/id','/reports','/releases','/pair','/add 800','/remove 800']){
     assert.equal(await say(cmd),undefined);
   }
-  for(const cmd of ['/sync 800','/sync_task','/retest','/chat_id','/user_id']){
+  for(const cmd of ['/sync 800','/sync_task','/retest','/stats','/chat_id','/user_id']){
     assert.match((await say(cmd)).text,/подключи QA Kit/);
   }
   const first=await say('/start');
@@ -148,7 +148,7 @@ test('В группе ID пользователя и чата различают
   assert(!JSON.stringify(await group('/retest 901')).includes('B-01'));
 });
 
-test('У Telegram только шесть команд, права выдаются после привязки и отзываются',async t=>{
+test('У Telegram семь команд, права выдаются после привязки и отзываются',async t=>{
   const {state}=bot(t);
   const menus=new Map([['chat:101:ru',[{command:'old'}]]]);
   const calls=[];
@@ -169,7 +169,7 @@ test('У Telegram только шесть команд, права выдают�
   connect(state,202);
   await app.onPaired(202);
   await app.refreshMenu(202);
-  assert.deepEqual(menus.get('chat:202:').map(c=>c.command),['start','user_id','chat_id','sync','sync_task','retest']);
+  assert.deepEqual(menus.get('chat:202:').map(c=>c.command),['start','user_id','chat_id','sync','sync_task','retest','stats']);
   assert.equal(calls[0].chat_id,202);
   assert.equal(calls[0].parse_mode,'HTML');
   assert.match(calls[0].text,/<b>QA Kit подключён<\/b>/);

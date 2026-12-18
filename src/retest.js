@@ -89,30 +89,33 @@ function short(value,size) {
 const plurals=new Intl.PluralRules('ru');
 const bugForms={one:'баг',few:'бага',many:'багов'};
 
+function bugName(title) {
+  const name=clip(title);
+  return short(name.replace(/^\[?(?:bug|баг|дефект)[\s:._\]-]+/i,'') || name,150);
+}
+
 export function documentTitle(meta,bugTitle) {
   if(!meta.bugId) return meta.title;
-  const title=clip(bugTitle).replace(/^\[?(?:bug|баг|дефект)[\s:._\]-]+/i,'');
-  return 'Баг №'+meta.bugId+(title?' · '+short(title,150):'');
+  return 'Баг №'+meta.bugId+' · '+bugName(bugTitle);
 }
 
 export function documentCaption(app,meta,params={},bugTitle) {
   const {device,frontend,backend}=params;
   const origin=!meta.sample && app.planfixOrigin;
-  let caption=meta.bugId ? documentTitle(meta,bugTitle) : short(meta.title,150);
-  const entities=[{type:'bold',offset:0,length:caption.length}];
-  function link(id,offset,length) {
-    if(origin) entities.push({type:'text_link',offset,length,url:origin+'/task/'+number(id)});
+  let caption='';
+  const entities=[];
+  function reference(label,id,title,tag) {
+    if(caption) caption+='\n\n';
+    const heading=label+' №'+id;
+    entities.push({type:'bold',offset:caption.length,length:heading.length});
+    caption+=heading+(tag?' · '+short(tag,48):'')+'\n';
+    if(origin) entities.push({type:'text_link',offset:caption.length,length:title.length,url:origin+'/task/'+number(id)});
+    caption+=title;
   }
-  link(meta.bugId??meta.task,0,caption.length);
-  const tag=short(meta.tag,48);
-  if(meta.bugId) {
-    const parent='№'+meta.task+' · '+short(meta.title,150);
-    caption+='\n'+tag+' · ';
-    link(meta.task,caption.length,parent.length);
-    caption+=parent;
-  } else {
-    caption+='\nЗадача №'+meta.task+' · '+tag;
-    caption+=' · '+meta.bugs+' '+bugForms[plurals.select(meta.bugs)];
+  if(meta.bugId) reference('Баг',meta.bugId,bugName(bugTitle));
+  reference('Задача разработки',meta.task,short(meta.title,150),meta.tag);
+  if(!meta.bugId) {
+    caption+='\n\nНа ретест — '+meta.bugs+' '+bugForms[plurals.select(meta.bugs)];
   }
   if(device || frontend || backend) caption+='\n\n';
   if(device) caption+={all:'Все устройства',pc:'Браузер ПК',android:'Android',ios:'iOS'}[device];

@@ -121,13 +121,18 @@ export function createState(root, owner, clock = Date.now) {
       check(registered(user), 'Сначала подключи QA Kit.', 403);
       return issue('open', user, 5 * 60_000, { report });
     },
+    statsTicket(user, release) {
+      check(registered(user), 'Сначала подключи QA Kit.', 403);
+      return issue('open',user,5*60_000,{stats:number(release)});
+    },
     enter(ticket) {
-      const { user, report } = lookup('open', ticket, true);
+      const { user, report, stats } = lookup('open', ticket, true);
       check(registered(user), 'Доступ отозван.', 401);
+      if(stats)return {stats,session:issue('stats',user,8*3600_000)};
       return { report, session: issue('session', user, 8 * 3600_000) };
     },
-    session(key) {
-      const { user } = lookup('session', key);
+    session(key,stats=false) {
+      const { user } = lookup(stats?'stats':'session', key);
       check(registered(user), 'Доступ отозван.', 401);
       return user;
     },

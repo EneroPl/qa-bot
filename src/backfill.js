@@ -10,7 +10,7 @@ export function reportBugs(store,meta) {
   return report.items.filter(i=>i.kind==='bug');
 }
 
-function titleKey(text) {
+export function titleKey(text) {
   return text.replace(/\s+/g,' ').trim().replace(/^\[?(?:bug|баг|дефект)(?:[\s:._\]-]+|$)/i,'').trim().toLowerCase();
 }
 

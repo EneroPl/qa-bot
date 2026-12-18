@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Качество продукта · QA Bot</title>
+<link rel="stylesheet" href="stats.css">
+</head>
+<body>
+<header class="topbar">
+ <div class="wrap row">
+  <div class="brand"><svg id="fox" viewBox="0 0 32 32" aria-hidden="true"><path fill="#ef6429" d="M1 3 12 8h8L31 3l-2 17-13 10L3 20Z"/><path fill="#ff9c43" d="m1 3 15 22L31 3 20 8h-8Z"/><path fill="#fff" d="m4 16 9 4 3 6 3-6 9-4-12 13Z"/><path fill="#352125" d="M12 25h8l-4 5Z"/></svg>QA Bot</div>
+  <span class="barTitle">Статистика</span>
+  <span class="spacer"></span><span class="updated" id="updated"></span><button class="link" id="reload">Обновить</button>
+ </div>
+</header>
+<p id="message" class="wrap" role="status">Загружаю статистику…</p><main class="wrap" hidden>
+ <div class="pageHead">
+  <div><h1>Качество продукта</h1><p id="subtitle"></p></div>
+  <div class="pickers">
+   <label>Релиз<span class="select"><i data-icon="tag"></i><select id="release" aria-label="Релиз"></select><i data-icon="down"></i></span></label>
+   <label>Сравнить с<span class="select"><i data-icon="compare"></i><select id="compare" aria-label="Сравнить с"></select><i data-icon="down"></i></span></label>
+  </div>
+ </div>
+ <p id="notice" hidden></p><div id="metrics" class="metrics"></div>
+ <div class="grid">
+  <section class="panel history">
+   <div class="sectionHead"><h2>Динамика по релизам</h2>
+    <label class="select compact"><select id="trend" aria-label="Показатель на графике"></select><i data-icon="down"></i></label>
+   </div>
+   <div id="trendSummary"></div><div id="chart"></div>
+  </section>
+  <section class="panel platform">
+   <div class="sectionHead"><h2>Платформы</h2>
+    <div class="tabs" id="unit"><button data-unit="density">На задачу</button><button data-unit="n">Всего</button></div>
+   </div>
+   <div class="hint" id="pLegend"></div><div id="platformList"></div>
+  </section>
+  <section class="panel comps">
+   <div class="sectionHead"><h2>Компоненты</h2><button class="link" data-list="all">Все баги <i data-icon="right"></i></button></div>
+   <div id="components"></div>
+  </section>
+  <section class="panel split">
+   <div class="sectionHead"><h2>Баги</h2>
+    <div class="tabs" id="slice"><button data-slice="type">По типу</button><button data-slice="priority">По приоритету</button></div>
+   </div>
+   <div id="breakdown"></div>
+  </section>
+ </div>
+ <footer><button class="link" data-action="help"><i data-icon="info"></i>Как считаются показатели</button><span>QA Bot · Planfix и отчёты QA Kit</span></footer>
+</main>
+<dialog id="list" aria-labelledby="listTitle"></dialog>
+<dialog id="help" aria-labelledby="helpTitle">
+ <div class="dialogHead"><h2 id="helpTitle">Как считаются показатели</h2><button data-close aria-label="Закрыть"><i data-icon="x"></i></button></div>
+ <div class="explain">
+  <h3>Что учитывается</h3>
+  <p>Баги из снимка релиза в Planfix и отчётов QA Kit объединяются по номеру или однозначному совпадению заголовка внутри задачи. Учитываются и исправленные в ходе проверки. Отчёт по описанию из Planfix не считается отдельным прогоном.</p>
+  <h3>Багов на задачу</h3>
+  <p>Делим число багов в проверенных задачах на число таких задач, включая задачи без багов. Признак проверки — выполненная тестовая подзадача, баг под ней или результат «Пройдено», «Ошибка», «Частично» в матрице QA. Баги без подтверждения проверки остаются в общем числе.</p>
+  <h3>Возвраты</h3>
+  <p>Доля багов, не прошедших первый ретест с известным результатом в QA Kit. Частичное исправление считается возвратом. Пропущенные и заблокированные ретесты исключаются. Текущий статус в Planfix и генерация файла не доказывают исход ретеста.</p>
+  <h3>Платформы</h3>
+  <p>Проверки берём из матрицы, конфигураций бага и явных пометок в Planfix. Один баг может встретиться на нескольких платформах. Если платформа неизвестна, считаем баг только в общей статистике и в разделе «Не указана».</p>
+  <h3>Компоненты, типы и приоритеты</h3>
+  <p>Используем метки QA Kit. Для компонента и типа также ищем ключевые слова в названиях задачи и бага, поэтому разбивка приблизительная. Приоритет P1–P4 берём только из отчёта или явной пометки в заголовке. Прочерк означает, что данных нет.</p>
+    <h3>Сравнение релизов</h3><p>Стрелка показывает изменение относительно выбранного релиза. Для общего числа багов и абсолютных значений по платформам цвет нейтральный. Объём проверок мог измениться. На графике можно выбрать любой релиз.</p>
+  <p>Страница читает сохранённые данные. Обновление в Planfix можно запросить через /sync в боте.</p>
+ </div>
+</dialog>
+<script type="module" src="stats.js"></script>
+</body></html>
