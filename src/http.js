@@ -196,13 +196,14 @@ export function httpServer(app) {
     check(get,'Маршрут не найден.',404);
     if (!part && page) return view ? send(view('index.html'),200,html) : serve(req,res,join(dir,'index.html'),html);
     if (!part) return send(omitHash(meta));
-    if (part==='report.md' && view) return send(view(part),200,'text/markdown; charset=utf-8');
     if (['report.json','templates.json','report.md'].includes(part)) {
-      return serve(req,res,join(dir,part),part.endsWith('.md')?'text/markdown; charset=utf-8':json);
+      const mime=part.endsWith('.md')?'text/markdown; charset=utf-8':json;
+      return view ? send(view(part),200,mime) : serve(req,res,join(dir,part),mime);
     }
     const item = part.match(/^items\/([\w.-]{1,80})$/);
     if (item && !page) {
-      const row = read(join(dir,'report.json')).items.find(b => b.id === item[1]);
+      const report=view ? view('report.json') : read(join(dir,'report.json'));
+      const row = report.items.find(b => b.id === item[1]);
       check(row,'Пункт не найден.',404);
       return send(row);
     }

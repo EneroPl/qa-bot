@@ -4,8 +4,8 @@ import { activeTasks, isClosed, snapshot } from './planfix.js';
 import { kitTextOnly } from './devices.js';
 
 export function reportBugs(store,meta) {
-  const {dir}=store.get(meta.id);
-  const report=read(join(dir,'report.json'));
+  const {dir,view}=store.get(meta.id);
+  const report=view ? view('report.json') : read(join(dir,'report.json'));
   if(report?.id!==meta.id || report.task!==meta.task || report.rid!==meta.rid) return [];
   return report.items.filter(i=>i.kind==='bug');
 }

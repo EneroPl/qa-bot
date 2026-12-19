@@ -47,7 +47,7 @@ const verdicts=new Map([
  ['исправлен','Пройден'],['pass','Пройден'],['fixed','Пройден'],
  ['повторяется','Возврат'],['частично исправлен','Возврат'],['повторно открыт','Возврат'],['fail','Возврат'],['reopened','Возврат'],
 ]);
-// source.json keeps structured verdicts; report.json only has human-readable history.
+// Older reports only kept structured verdicts in source.json.
 function evidence(store,meta){
  if(cache.has(meta))return cache.get(meta);
  const {dir}=store.get(meta.id);
@@ -62,7 +62,7 @@ function evidence(store,meta){
    const p=platform(key);
    if(p>=0)coverage.add(p);
  }
- for(const row of source.retests??[]){
+ for(const row of report.retests??source.retests??[]){
    const result=verdicts.get(clean(row.status).toLowerCase());
    if(result && !first.has(row.bug))first.set(row.bug,result);
  }

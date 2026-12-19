@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const {pathToFileURL} = require('node:url');
 const offline = process.argv.includes('--offline');
 async function fixedReport(browser) {
+  const evidence=process.argv.includes('--evidence');
+  const example=evidence?'evidence':'fixed';
   for(const [width,height] of [[1280,950],[390,844],[320,568]]) {
     const phone=width<600;
     const ctx=await browser.newContext({viewport:{width,height},isMobile:phone,hasTouch:phone,offline:true});
@@ -20,7 +22,7 @@ async function fixedReport(browser) {
         window.copied=mime==='image/png'?blob.size:await blob.text();
       }}});
     });
-    await page.goto(pathToFileURL('.run/qa-bot-fixed.html').href);
+    await page.goto(pathToFileURL('.run/qa-bot-'+example+'.html').href);
     const $=selector=>page.locator(selector);
     const click=selector=>phone?$(selector).tap():$(selector).click();
     const open='.bug details',fixed='.fixed details';
@@ -47,10 +49,24 @@ async function fixedReport(browser) {
     }
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.evaluate(()=>{document.getElementById('toast').hidden=true;window.scrollTo(0,0);});
-    await page.screenshot({path:'.run/fixed-'+width+'.png',fullPage:true});
+    await page.screenshot({path:'.run/'+example+'-'+width+'.png',fullPage:true});
     await click(fixed+' summary');
     assert(await $(fixed+' article').isHidden());
     await click(open+' summary');
+    if(evidence){
+      assert.deepEqual(await $('.meta .build').allTextContents(),['Ветка — develop','Фронтенд — web-42','Бэкенд — api-17']);
+      assert.deepEqual(await $('.matrix .method').allTextContents(),['e2e','api']);
+      const article=await $(open+' article').innerText();
+      assert.match(article,/Chrome.*Исправлен/);
+      assert.match(article,/Firefox.*Заблокирован/);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      const download=page.waitForEvent('download');
+      await click('.bar a[download]');
+      const markdown=fs.readFileSync(await (await download).path(),'utf8');
+      assert.match(markdown,/Chrome.*Исправлен/);
+      assert.match(markdown,/Firefox.*Заблокирован/);
+      await page.screenshot({path:'.run/evidence-history-'+width+'.png',fullPage:true});
+    }
     await click('.bug [data-copy]');
     await page.waitForFunction(()=>typeof window.copied==='string' && window.copied.includes('высота приглашения'));
     await click('.bug [data-retest]');
@@ -66,7 +82,7 @@ async function fixedReport(browser) {
 async function run() {
   const browser = await chromium.launch({channel:process.env.QA_BROWSER || 'chrome',headless:true});
   try {
-    if(process.argv.includes('--fixed')) return await fixedReport(browser);
+    if(process.argv.includes('--fixed')||process.argv.includes('--evidence')) return await fixedReport(browser);
     const ctx = await browser.newContext({permissions:['clipboard-read','clipboard-write']});
     const page = await ctx.newPage();
     page.setDefaultTimeout(5000);

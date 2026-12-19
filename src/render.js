@@ -1,4 +1,4 @@
-import { fixedHeading, label, marks } from './report.js';
+import { buildFields, fixedHeading, label, marks } from './report.js';
 
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 const icons = {
@@ -17,7 +17,7 @@ const field = ([title,value]) => `<div class="field"><b>${h(title)}</b><p>${h(va
 function card(item, i, section) {
   const { common, variants } = section;
   const body = variants.map(v => `<section>
-    ${v.devices.length === 3 ? '' : `<h3>${v.devices.map(label).join(' · ')}</h3>`}
+    ${v.devices.length ? `<h3>${v.devices.map(k=>h(label(k))).join(' · ')}</h3>` : ''}
     ${v.fields.map(field).join('')}</section>`).join('');
   const files = item.attachments.map(a => {
     const path = 'media/' + a.name;
@@ -47,7 +47,8 @@ function matrix({ devices, checks }) {
   const rows = checks.map(c => {
     const cells = devices.map(k => {
       const cell = Object.hasOwn(c.cells,k) && c.cells[k];
-      return `<td data-platform="${h(label(k))}">${cell ? `<span class="result ${cell.status}">${marks[cell.status]}</span>` : '—'}</td>`;
+      const method=cell?.method ? `<span class="method" title="Метод проверки">${h(cell.method)}</span>` : '';
+      return `<td data-platform="${h(label(k))}">${cell ? `<span class="result ${cell.status}">${marks[cell.status]}</span>${method}` : '—'}</td>`;
     }).join('');
     const fields = [['Роль',c.role],['Условия',c.precondition],['Шаги',c.actions],['Ожидание',c.expected],
       ...Object.entries(c.cells).map(([k,v]) => [label(k),v.detail])].filter(([,v])=>v);
@@ -95,7 +96,7 @@ export function render(report, sections) {
     </div></header>
     <main class="wrap"><div class="meta"><span>${h(report.tag)}</span>Задача №${report.task} <i></i>
     ${new Date(report.date).toLocaleDateString('ru-RU',{ day:'numeric',month:'long', year:'numeric',timeZone:'Europe/Moscow' })}
-    ${report.build ? '<i></i>'+h(report.build) : ''}</div>
+    ${buildFields(report).map(([name,value])=>`<i></i><span class="build">${name} — ${h(value)}</span>`).join('')}</div>
     <h1>${h(report.title)}</h1>
     ${report.decision ? `<p class="lead">${h(report.decision)}</p>` : ''}
     ${groups}${report.checks.length ? matrix(report) : ''}</main>${modal}

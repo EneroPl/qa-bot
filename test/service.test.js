@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createState } from '../src/state.js';
@@ -109,13 +109,13 @@ test('Параллельная отправка сохраняет один от
   assert.equal(store(state).list().length,1);
 });
 
-async function local(t) {
+async function local(t,root=temp(t)) {
   const probe = createServer();
   probe.listen(0,'127.0.0.1');
   await once(probe,'listening');
   const origin = 'http://127.0.0.1:'+probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
-  const app = await startService({QA_DATA:temp(t),QA_OWNER_ID:String(owner),QA_ORIGIN:origin},fixture);
+  const app = await startService({QA_DATA:root,QA_OWNER_ID:String(owner),QA_ORIGIN:origin},fixture);
   t.after(()=>app.close());
   app.state.track(owner,800,true);
   await app.sync.runScheduled();
@@ -181,6 +181,63 @@ test('Доступ к отчёту по одноразовой ссылке, о�
   app.state.revoke(user);
   assert.equal((await call(path,{headers})).status,401);
   assert.equal((await call('/api/reports',{headers:auth})).status,401);
+});
+
+test('API возвращает привязки ретеста. Старые страницы и JSON восстанавливаются без записи в архив',async t=>{
+  const root=temp(t), app=await local(t,root);
+  const token=app.state.exchange(await pair(app));
+  const headers={authorization:'Bearer '+token,'content-type':'application/json'};
+  const input={task:901,branch:'develop',frontend:'web-1',backend:'service-2',
+    checks:[{name:'Вход',cells:{mobile:{status:'fail',method:'e2e'}}}],
+    issues:[{id:'B1',title:'Ошибка входа',steps:['Открыть форму'],environment:'Стенд 14',actual:'Сбой',
+      systems:[{platform:'mobile',deviceType:'phone',browser:'Firefox',serial:'PRIVATE'}]}],
+    retests:[{bug:'B1',platform:'mobile',systemIndex:0,status:'Заблокирован'}]};
+  const publish=data=>fetch(app.origin+'/api/reports',{method:'POST',headers,body:JSON.stringify(data)});
+  const bad=await publish({...input,retests:[{...input.retests[0],systemIndex:1}]});
+  assert.equal(bad.status,422);
+  assert.equal(app.store.list().length,0);
+  const result=await publish(input);
+  assert.equal(result.status,201);
+  const {id}=await result.json();
+  const api=server=>async part=>{
+    const res=await fetch(server.origin+'/api/reports/'+id+'/'+part,{headers});
+    assert.equal(res.status,200);
+    return part.endsWith('.md')?res.text():res.json();
+  };
+  const check=async server=>{
+    const get=api(server);
+    const doc=await get('report.json');
+    assert.deepEqual(doc.retests,input.retests);
+    assert.deepEqual(await get('items/B1'),doc.items[0]);
+    assert.deepEqual(doc.items[0].retests,input.retests);
+    assert.doesNotMatch(JSON.stringify(doc),/PRIVATE/);
+    assert.equal(doc.checks[0].cells.mobile.method,'e2e');
+    assert.equal(doc.backend,input.backend);
+    assert.match((await get('templates.json')).items[0].templates.all,/Открыть форму/);
+    const entry=server.state.enter(server.state.ticket(user,id));
+    const html=await (await fetch(server.origin+'/r/'+id+'/',{headers:{cookie:'qa='+entry.session}})).text();
+    for(const page of [html,await get('report.md')]){
+      for(const evidence of ['Открыть форму','Стенд 14','Firefox','Заблокирован','web-1','service-2','e2e'])assert(page.includes(evidence),evidence);
+      assert.doesNotMatch(page,/PRIVATE|ПК/);
+    }
+  };
+  await check(app);
+  const {dir}=app.store.get(id);
+  const save=(file,value)=>writeFileSync(join(dir,file),JSON.stringify(value));
+  const read=file=>JSON.parse(readFileSync(join(dir,file),'utf8'));
+  const meta=read('meta.json'),doc=read('report.json');
+  delete meta.reportVersion;
+  for(const field of ['branch','frontend','backend','retests'])delete doc[field];
+  delete doc.checks[0].cells.mobile.method;
+  delete doc.items[0].retests;
+  doc.items[0].history=['mobile · Заблокирован'];
+  save('meta.json',meta);
+  save('report.json',doc);
+  writeFileSync(join(dir,'index.html'),'Legacy');
+  const reopened=await local(t,root);
+  await check(reopened);
+  assert.equal(readFileSync(join(dir,'index.html'),'utf8'),'Legacy');
+  assert.deepEqual(read('report.json'),doc);
 });
 
 test('Один ретест на раздел багов, без ретеста в отчёте с одними вопросами',async t=>{

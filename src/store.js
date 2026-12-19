@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, digest, read } from './state.js';
 import { snapshot } from './planfix.js';
-import { isDevelopmentFix, normalize, prepare } from './report.js';
+import { isDevelopmentFix, normalize, prepare, restoreEvidence } from './report.js';
 import { render } from './render.js';
 import { bugIndex, descriptionReport, facts } from './backfill.js';
 
@@ -46,23 +46,33 @@ function counts(items) {
   return {bugs:bugs.length-fixedBugs,fixedBugs};
 }
 
-// Reports already stored with the new flags may still have the old compiled page.
-// Keep the published files immutable and rebuild only those views on demand.
+// Rebuild legacy views on demand. Never rewrite published reports or their media.
+const reportVersion=2;
 function storedReport(dir,meta) {
-  if(meta.bugs && meta.fixedBugs==null && !meta.planfixId) {
-    const source=join(dir,'report.json');
+  if(meta.planfixId || (meta.reportVersion>=reportVersion && meta.fixedBugs!=null))return {dir,meta};
+  const document=join(dir,'report.json');
+  if(meta.bugs && meta.fixedBugs==null) {
     try {
-      const report=read(source);
-      if(report?.id===meta.id && report.items.some(isDevelopmentFix)) {
-        return {dir,meta:{...meta,...counts(report.items)},view(part) {
-          const saved=read(source);
-          const compiled=prepare(saved);
-          return part==='report.md' ? compiled.markdown : render(saved,compiled.sections);
-        }};
-      }
-    } catch { /* Keep the stored page available if a legacy report cannot be read. */ }
+      const saved=read(document);
+      if(saved?.id===meta.id)meta={...meta,...counts(saved.items)};
+    } catch { /* Preserve the original counts if the document is unavailable. */ }
   }
-  return {dir,meta};
+  return {dir,meta,view(part) {
+    try {
+      const report=read(document);
+      check(report?.id===meta.id && report.task===meta.task && report.rid===meta.rid,'Несовпадение отчёта.');
+      let source;
+      try {source=read(join(dir,'source.json'));} catch { /* Optional in old archives. */ }
+      if(source)restoreEvidence(report,source);
+      if(part==='report.json')return report;
+      const compiled=prepare(report);
+      if(part==='templates.json')return compiled.templates;
+      return part==='report.md' ? compiled.markdown : render(report,compiled.sections);
+    } catch {
+      // Even if the input predates the current renderer, the original files remain readable.
+      return part.endsWith('.json') ? read(join(dir,part)) : readFileSync(join(dir,part),'utf8');
+    }
+  }};
 }
 
 export function store(state) {
@@ -97,7 +107,7 @@ export function store(state) {
     const report = entry ? descriptionReport(entry,input) : normalize(input, task, release, id, files);
     const compiled = prepare(report);
     const page = render(report, compiled.sections);
-    const meta = { id, fingerprint, rid: release.id, task: task.id, title: task.name, tag: release.tag,
+    const meta = { id, fingerprint, reportVersion, rid: release.id, task: task.id, title: task.name, tag: release.tag,
       date: report.date, ...counts(report.items), ...(sample && {sample:true}),
       ...(entry && {source:'planfix',planfixId:entry.bug.id}) };
     const parent = join(state.root, release.id, task.id, 'qa');
@@ -158,7 +168,7 @@ export function store(state) {
     const dir=join(state.root,'sample','901','qa',id);
     const meta=read(join(dir,'meta.json'));
     if(meta?.sample && meta.id===id) {
-      reports.set(id,{dir,meta});
+      reports.set(id,storedReport(dir,meta));
       return id;
     }
     return publish(id,fingerprint,input,files,sample);

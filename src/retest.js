@@ -28,8 +28,8 @@ export function options(args) {
 }
 
 function bugs(store,meta) {
-  const {dir}=store.get(meta.id);
-  const templates=read(join(dir,'templates.json'));
+  const {dir,view}=store.get(meta.id);
+  const templates=view ? view('templates.json') : read(join(dir,'templates.json'));
   if(templates?.task!==meta.task) return [];
   // A task-wide retest includes open findings only. A direct bug ID is an explicit request.
   const ids=new Set(reportBugs(store,meta).filter(i=>meta.itemId===i.id || !isDevelopmentFix(i)).map(i=>i.id));
