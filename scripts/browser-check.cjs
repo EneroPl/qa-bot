@@ -3,6 +3,57 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {pathToFileURL} = require('node:url');
 const offline = process.argv.includes('--offline');
+async function questionReport(browser) {
+  const questions=JSON.parse(fs.readFileSync('demo/questions.json','utf8'));
+  for(const width of [1280,390,320]){
+    const phone=width<600;
+    const ctx=await browser.newContext({viewport:{width,height:844},isMobile:phone,hasTouch:phone,offline:true});
+    const page=await ctx.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.on('request',req=>{if(/^https?:/.test(req.url()))errors.push('External request')});
+    // Assert the exact clipboard payload without changing the person's clipboard.
+    await page.addInitScript(()=>{
+      window.copies=[];
+      Object.defineProperty(navigator,'clipboard',{value:{
+        async write(){window.copies.push('rich data')},
+        async writeText(value){if(window.deny)throw Error('Denied');window.copies.push(value)},
+      }});
+    });
+    await page.goto(pathToFileURL('.run/qa-bot-questions.html').href);
+    const $=s=>page.locator(s);
+    const click=el=>phone?el.tap():el.click();
+    assert.equal(await $('.questions article').count(),questions.length);
+    assert.equal(await $('.questions details,.questions [data-retest]').count(),0);
+    assert.equal(await $('.bug [data-item]').count(),2);
+    assert.equal(await $('.bug h2 small').textContent(),'2');
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await $('.questions').screenshot({path:'.run/questions-'+width+'.png'});
+    for(const q of questions){
+      const row=$('.questions article').filter({has:page.getByText(q.id,{exact:true})});
+      assert.equal(await row.locator('.recipient').textContent(),q.to==='design'?'Дизайнеру':'Разработчику');
+      assert.equal(await row.locator('[data-question-text]').textContent(),q.text);
+      assert.equal(await row.locator('.field p').count(),q.reason?1:0);
+      if(q.reason)assert.equal(await row.locator('.field p').textContent(),q.reason);
+      const button=row.getByRole('button',{name:'Скопировать вопрос'});
+      assert(await button.isVisible());
+      assert(await row.evaluate(el=>[el,...el.querySelectorAll('h3,header,.field,p')].every(x=>x.scrollWidth<=x.clientWidth+1&&x.scrollHeight<=x.clientHeight+1)));
+      await click(button);
+    }
+    assert.deepEqual(await page.evaluate(()=>window.copies),questions.map(q=>q.text));
+    await page.evaluate(()=>window.deny=true);
+    await click($('.questions [data-copy]').first());
+    await $('#toast').filter({hasText:'выделенный вопрос'}).waitFor();
+    assert.equal(await page.evaluate(()=>getSelection().toString()),questions[0].text);
+    await click($('.bug [data-retest]'));
+    assert.equal(await $('#choices input').count(),2);
+    for(const q of questions)assert(!(await $('#preview').inputValue()).includes(q.text));
+    assert.deepEqual(errors,[]);
+    await ctx.close();
+    console.log('OK: recipients, exact text, manual selection, layout and retest at '+width);
+  }
+}
 async function fixedReport(browser) {
   const evidence=process.argv.includes('--evidence');
   const example=evidence?'evidence':'fixed';
@@ -16,7 +67,7 @@ async function fixedReport(browser) {
     page.on('request',req=>{if(/^https?:/.test(req.url())) errors.push('External request');});
     // Inspect the produced clipboard items without overwriting the user's clipboard.
     await page.addInitScript(()=>{
-      Object.defineProperty(navigator,'clipboard',{value:{async write([item]){
+      Object.defineProperty(navigator,'clipboard',{value:{async writeText(value){window.copied=value},async write([item]){
         const mime=item.types.includes('image/png')?'image/png':'text/plain';
         const blob=await item.getType(mime);
         window.copied=mime==='image/png'?blob.size:await blob.text();
@@ -30,6 +81,10 @@ async function fixedReport(browser) {
     assert.equal(await $('.bug [data-copy],.design [data-copy],.developer [data-copy]').count(),3);
     assert.equal(await $('.fixed h2 small').textContent(),'1');
     assert.equal(await $('.bug h2 small').textContent(),'1');
+    for(const recipient of ['.design','.developer']){
+      await click(recipient+' [data-copy]');
+      assert.equal(await page.evaluate(()=>window.copied),await $(recipient+' [data-question-text]').textContent());
+    }
     await click(fixed+' summary');
     assert(await $(fixed+' article').isVisible());
     assert(await $(open+' article').isHidden());
@@ -82,6 +137,7 @@ async function fixedReport(browser) {
 async function run() {
   const browser = await chromium.launch({channel:process.env.QA_BROWSER || 'chrome',headless:true});
   try {
+    if(process.argv.includes('--questions')) return await questionReport(browser);
     if(process.argv.includes('--fixed')||process.argv.includes('--evidence')) return await fixedReport(browser);
     const ctx = await browser.newContext({permissions:['clipboard-read','clipboard-write']});
     const page = await ctx.newPage();
@@ -100,7 +156,7 @@ async function run() {
     const preview = () => $('#preview').inputValue();
     assert.equal(await $('.design details,.design summary').count(),0);
     assert(await $('.design [data-copy]').isVisible());
-    assert(await $('.design article').isVisible());
+    assert(await $('.design [data-question-text]').isVisible());
     assert.equal(await $('.bug details:not([open])').count(),2);
     assert.equal(await $('[data-retest]').count(),1);
     assert.equal(await $('[data-item] [data-retest]').count(),0);
@@ -190,13 +246,12 @@ async function run() {
     await page.evaluate(()=>scrollTo(0,0));
     if (!offline) await page.screenshot({path:'.run/mobile.png',fullPage:true});
     await $('.bug summary').first().click();
-    await $('.developer summary').first().click();
     assert.equal(await $('[data-retest]').count(),1);
     assert(await $('.bug [data-copy]').first().isVisible());
     assert(await $('.developer [data-copy]').isVisible());
     await $('.design [data-copy]').click();
-    await $('#toast').filter({hasText:'Скопировано для Planfix'}).waitFor();
-    assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/Как сокращать/);
+    await $('#toast').filter({hasText:'Вопрос скопирован'}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await $('.design [data-question-text]').textContent());
     assert.deepEqual(issues,[]);
     console.log('OK: single retest button next to Bugs, bug selection, card actions, PNG, video and four sizes.');
   } finally { await browser.close(); }

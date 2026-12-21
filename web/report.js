@@ -13,6 +13,9 @@ toggleAll.onclick = () => {
   update();
 };
 let templates;
+const bugRows = new Map([...document.querySelectorAll('.bug [data-item]')].map(row=>[
+  row.querySelector('.code').textContent,row
+]));
 let timer;
 
 function notice(text) {
@@ -62,7 +65,7 @@ function showMedia(chosen,device) {
   block.dataset.key = key;
   list.replaceChildren();
   for (const item of chosen) {
-    const row = document.querySelector('[data-item="' + templates.items.indexOf(item) + '"]');
+    const row = bugRows.get(item.id);
     const figures = row.querySelectorAll('figure');
     item.attachments.forEach((file,i) => {
       if (!applies(file,device)) return;
@@ -79,6 +82,23 @@ modal.addEventListener('close', () => {
   $('assets').querySelector('.media').replaceChildren();
   delete $('assets').dataset.key;
 });
+
+async function copyQuestion(row) {
+  // Old saved pages used the same strong element as the bug title.
+  const question = row.querySelector('[data-question-text]') ?? row.querySelector('strong');
+  if (!question) return notice('Выдели текст вопроса вручную.');
+  try {
+    await navigator.clipboard.writeText(question.textContent);
+    notice('Вопрос скопирован');
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(question);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    notice('Скопируй выделенный вопрос вручную');
+  }
+}
 
 function copyCard(row) {
   const title = row.querySelector('strong').textContent;
@@ -177,10 +197,12 @@ async function openRetest() {
     }
   }
   modal.querySelector('form').reset();
-  const bugs = [...document.querySelectorAll('.bug [data-item]')];
-  $('choices').replaceChildren(...bugs.map(row => {
-    const i = row.dataset.item;
+  // Legacy templates can also contain questions. Match by stable bug ID.
+  const indices=new Map(templates.items.map((item,i)=>[item.id,i]));
+  $('choices').replaceChildren(...[...bugRows.keys()].map(id => {
+    const i = indices.get(id);
     const item = templates.items[i];
+    if(!item?.templates?.all)throw Error('Missing bug template');
     const label = document.createElement('label');
     label.className = 'check';
     const box = document.createElement('input');
@@ -197,8 +219,14 @@ async function openRetest() {
 }
 
 for (const button of document.querySelectorAll('[data-item] [data-copy]')) {
+  const row = button.closest('[data-item]');
+  if (row.closest('.design, .developer')) {
+    if (!row.querySelector('[data-question-text]')) button.textContent = 'Скопировать вопрос';
+    button.onclick = () => copyQuestion(row);
+    continue;
+  }
   button.onclick = async () => {
-    try { await copyCard(button.closest('[data-item]')); } catch { notice('Не удалось скопировать. Проверь доступ к буферу.'); }
+    try { await copyCard(row); } catch { notice('Не удалось скопировать. Проверь доступ к буферу.'); }
   };
 }
 // Saved HTML may still contain the old per-card buttons.

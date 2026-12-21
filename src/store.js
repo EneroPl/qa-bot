@@ -47,7 +47,7 @@ function counts(items) {
 }
 
 // Rebuild legacy views on demand. Never rewrite published reports or their media.
-const reportVersion=2;
+const reportVersion=3;
 function storedReport(dir,meta) {
   if(meta.planfixId || (meta.reportVersion>=reportVersion && meta.fixedBugs!=null))return {dir,meta};
   const document=join(dir,'report.json');
@@ -61,9 +61,11 @@ function storedReport(dir,meta) {
     try {
       const report=read(document);
       check(report?.id===meta.id && report.task===meta.task && report.rid===meta.rid,'Несовпадение отчёта.');
-      let source;
-      try {source=read(join(dir,'source.json'));} catch { /* Optional in old archives. */ }
-      if(source)restoreEvidence(report,source);
+      if((meta.reportVersion??1)<2){
+        let source;
+        try {source=read(join(dir,'source.json'));} catch { /* Optional in old archives. */ }
+        if(source)restoreEvidence(report,source);
+      }
       if(part==='report.json')return report;
       const compiled=prepare(report);
       if(part==='templates.json')return compiled.templates;

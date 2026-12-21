@@ -6,12 +6,14 @@ const icons = {
   bug: 'M8 4 6 2m10 2 2-2M7 9a5 5 0 0 1 10 0M6 9h12v6a6 6 0 0 1-12 0zM12 13v8M3 7l3 3m15-3-3 3M2 14h4m12 0h4M3 21l4-4m14 4-4-4',
   design: 'm4 16 12-12q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 6l4 4M4 16l4 4',
   developer: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  questions: 'M20 12a8 8 0 0 1-8 8 9 9 0 0 1-4-1l-5 2 2-5a8 8 0 1 1 15-4ZM9.6 9.4a2.5 2.5 0 1 1 3.8 2.1c-1 .6-1.4.9-1.4 2M12 16h.01',
   matrix: 'M3 4h18v16H3zM3 10h18M10 4v16',
   down: 'm6 9 6 6 6-6', copy:'M9 9h12v12H9zM5 15H3V3h12v2',
   retest:'M3 11a9 9 0 1 1 2 7M3 4v7h7', save:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
-const headings = { bug:'Баги', fixed:fixedHeading, design:'Вопросы дизайнеру', developer:'Вопросы разработчику' };
+const headings = { bug:'Баги', fixed:fixedHeading };
+const recipients = { design:'Дизайнеру', developer:'Разработчику' };
 const field = ([title,value]) => `<div class="field"><b>${h(title)}</b><p>${h(value)}</p></div>`;
 
 function card(item, i, section) {
@@ -28,18 +30,27 @@ function card(item, i, section) {
       <div class="file-actions">${a.mime.startsWith('image/') ? `<button type="button" data-picture title="Скопировать изображение" aria-label="Скопировать изображение">${icon('copy')}</button>` : ''}
         <a download="${h(item.id)}-${a.name.slice(0,8)}.${a.name.split('.').at(-1)}" href="${path}" title="Скачать оригинал" aria-label="Скачать оригинал">${icon('save')}</a></div></figure>`;
   }).join('');
-  const design = item.kind === 'design';
-  const container = design ? 'div' : 'details';
-  const header = design ? 'header' : 'summary';
-  return `<${container} data-item="${i}" data-kind="${item.kind}"><${header}>
+  const media = files ? `<div class="media">${files}</div>` : '';
+  if (Object.hasOwn(recipients,item.kind)) {
+    return `<article class="${item.kind}" data-item="${i}" data-kind="${item.kind}" aria-labelledby="question-${i}">
+      <header>
+        <span class="recipient">${icon(item.kind)}${recipients[item.kind]}</span>
+        <span class="code">${h(item.id)}</span>
+        <button type="button" data-copy aria-label="Скопировать вопрос" aria-describedby="question-${i}">${icon('copy')}<span>Скопировать<span> вопрос</span></span></button>
+      </header>
+      <h3 id="question-${i}" data-question-text>${h(item.title)}</h3>
+      ${common.map(field).join('')}${body}${section.facts.map(field).join('')}${media}
+    </article>`;
+  }
+  return `<details data-item="${i}" data-kind="${item.kind}"><summary>
     <span class="code">${h(item.id)}</span><strong>${h(item.title)}</strong>
     ${item.priority ? `<span class="priority" title="${h(item.severity)}">${h(item.priority)}</span>` : ''}
-    ${design ? '' : icon('down')}</${header}>
+    ${icon('down')}</summary>
     <div class="inner">
       <article>${common.map(field).join('')}${body}${section.facts.map(field).join('')}</article>
-      ${files ? `<div class="media">${files}</div>` : ''}
+      ${media}
       ${section.group==='fixed' ? '' : `<footer><button data-copy>${icon('copy')}Скопировать в Planfix</button></footer>`}
-    </div></${container}>`;
+    </div></details>`;
 }
 
 function matrix({ devices, checks }) {
@@ -85,6 +96,12 @@ export function render(report, sections) {
       ${kind === 'bug' ? `<button class="primary" type="button" data-retest aria-haspopup="dialog">${icon('retest')}Сгенерировать ретест</button>` : ''}
       <div class="panel">${cards.join('')}</div></section>` : '';
   }).join('');
+  const questions=Object.keys(recipients).flatMap(kind=>report.items.flatMap((item,i)=>
+    item.kind===kind ? [card(item,i,sections[i])] : []));
+  const questionList=questions.length ? `<section class="questions">
+    <h2>${icon('questions')}Вопросы<small>${questions.length}</small></h2>
+    ${questions.join('')}
+  </section>` : '';
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${h(report.title)} · QA Bot</title><link rel="stylesheet" href="/report.css">
     <script type="module" src="/report.js"></script></head>
@@ -99,6 +116,6 @@ export function render(report, sections) {
     ${buildFields(report).map(([name,value])=>`<i></i><span class="build">${name} — ${h(value)}</span>`).join('')}</div>
     <h1>${h(report.title)}</h1>
     ${report.decision ? `<p class="lead">${h(report.decision)}</p>` : ''}
-    ${groups}${report.checks.length ? matrix(report) : ''}</main>${modal}
+    ${groups}${questionList}${report.checks.length ? matrix(report) : ''}</main>${modal}
     <div id="toast" role="status" hidden></div></body></html>`;
 }

@@ -8,6 +8,8 @@ import { render } from '../src/render.js';
 // Only the bundled fictional example can be exported without authentication.
 const release = await pull('800',fixture);
 const facts = JSON.parse(readFileSync('src/demo/report.json','utf8'));
+const questions = process.argv.includes('--questions');
+if(questions)facts.questions=JSON.parse(readFileSync('demo/questions.json','utf8'));
 const evidence = process.argv.includes('--evidence');
 const fixed = evidence || process.argv.includes('--fixed');
 if (fixed) {
@@ -67,6 +69,7 @@ const html = render(report,sections)
     '<script type="module">'+setup+readFileSync('web/report.js','utf8')+'</script>');
 if (/\b(?:src|href)="(?:\/|https?:|media\/|report\.md)/.test(html)) throw Error('External reference in demo');
 mkdirSync('.run',{recursive:true});
-const output=evidence ? '.run/qa-bot-evidence.html' : fixed ? '.run/qa-bot-fixed.html' : '.run/qa-bot-report.html';
+const example=questions?'questions':evidence?'evidence':fixed?'fixed':'report';
+const output='.run/qa-bot-'+example+'.html';
 writeFileSync(output,html);
 console.log(output);

@@ -50,7 +50,7 @@ test('Mixed report preserves indices, history and media, and retests only open i
   assert.equal(meta.fixedBugs,1);
   assert.match(html,/Баги<small>1<\/small>/);
   assert.equal(html.split(fixedHeading).length,2);
-  const section=html.split('<section class="fixed">')[1].split('<section class="design">')[0];
+  const section=html.split('<section class="fixed">')[1].split('<section class="questions">')[0];
   assert.match(section,/data-item="0" data-kind="bug"/);
   assert.match(html,/class="bug"[\s\S]*?data-item="1" data-kind="bug"/);
   assert.equal(html.match(/data-copy/g).length,3);

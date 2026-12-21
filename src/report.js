@@ -261,12 +261,13 @@ export function prepare(report) {
   const sections = report.items.map(item => {
     const fixed = isDevelopmentFix(item);
     const fix = fixed ? text(item.developmentFix) : '';
-    let summary = text(item.summary);
+    let summary = item.kind==='bug' ? text(item.summary) : text(item.reason) || text(item.summary);
     // QA Kit appends the fix to summary. Split that exact suffix for display only.
     if (fix && (summary === fix || summary.endsWith('\n'+fix))) {
       summary = summary.slice(0,-fix.length).trimEnd();
     }
-    const common = summary ? [[item.kind === 'bug' ? 'Описание' : 'Контекст', kitTextOnly(summary)]] : [];
+    const common = [];
+    if (summary) common.push(item.kind==='bug' ? ['Описание',kitTextOnly(summary)] : ['Обоснование',summary]);
     if (fixed && item.systems?.length) {
       common.push(['Конфигурации', item.systems.map(row =>
         [systemPlatforms[row.platform],configuration(row)].filter(Boolean).join(' · ')).join('\n')]);
@@ -277,13 +278,13 @@ export function prepare(report) {
       ['Ретесты',Array.isArray(item.history) ? item.history.join('\n\n') : ''],
     ].filter(([,v]) => v);
     const templates = {};
-    for (const key of Object.keys(kitDevices)) {
-      templates[key]=formatItem(item,common,variants,facts,key);
+    if(item.kind==='bug'){
+      for (const key of Object.keys(kitDevices)) templates[key]=formatItem(item,common,variants,facts,key);
     }
     const markdown=formatItem(item,common,variants,facts,'all',true);
     return { common, variants, facts, templates, markdown, group:fixed ? 'fixed' : item.kind };
   });
-  // Keep original indices for templates, attachments and the retest dialog.
+  // Group the visible sections without changing IDs or the order of the source items.
   const fixed = sections.filter(s=>s.group==='fixed');
   const content = fixed.length ? [
     ...sections.filter(s=>s.group==='bug').map(s=>s.markdown),
@@ -300,7 +301,7 @@ export function prepare(report) {
   }
   return { sections, markdown: md.filter(Boolean).join('\n\n') + '\n',
     templates: { task: report.task, title: report.title, tag: report.tag, context: kitTextOnly(report.context),
-      source:report.source, devices: kitDevices, items: report.items.map((b,i) => ({
+      source:report.source, devices: kitDevices, items: report.items.flatMap((b,i) => b.kind==='bug' ? [{
         id: b.id, title: b.title, templates: sections[i].templates, attachments: b.attachments,
-      })) } };
+      }] : []) } };
 }

@@ -41,16 +41,20 @@ h2 svg{width:21px;height:21px;color:var(--group,#666a7b)}
 h2 small{border-radius:20px;min-width:24px;text-align:center;padding:3px 7px;background:#eaeaf0;color:var(--muted);font-size:13px;font-weight:600}
 .panel{border:1px solid var(--line);border-radius:15px;background:white;overflow:hidden;box-shadow:0 2px 4px #17162904}
 .panel>details+details{border-top:1px solid var(--line)}
-.design .panel{display:grid;gap:12px;border:0;box-shadow:none;background:transparent;overflow:visible}
-.design [data-item]{background:white;border:1px solid var(--line);border-radius:15px}
-.design header{display:flex;align-items:baseline;gap:14px;padding:18px 22px 0}
-.design h3{margin-top:8px}
-.design .field{margin:5px 0 12px}
-.design .field p{margin-top:2px}
-.design article>.field:first-child b{display:none}
-.design footer button{background:transparent;color:#6945a6;border:0;min-height:32px;padding:5px 0}
-.design footer{gap:20px}
-.design footer button:hover{color:#402072;text-decoration:underline;text-underline-offset:4px}
+.questions>article{background:white;border:1px solid var(--line);border-radius:15px;padding:14px 22px 19px}
+.questions>article+article{margin-top:12px}
+.questions header,.recipient{display:flex;align-items:center}
+.questions header{gap:10px;flex-wrap:wrap}
+.recipient{gap:6px;color:var(--group);background:#f4efff;padding:4px 9px;border-radius:7px;font-size:13px;font-weight:600}
+.developer .recipient{background:#eaf4ff}
+.questions header svg{width:15px;height:15px}
+.questions .code{color:var(--muted);font-size:12px;font-weight:500;min-width:0;max-width:35%}
+.questions [data-copy]{color:#505868;margin-left:auto;border:0;min-height:34px;font-size:13px;padding:6px 7px}
+.questions [data-copy]:hover{color:var(--group)}
+.questions [data-question-text]{color:var(--ink);font-size:16px;font-weight:600;letter-spacing:-.12px;line-height:1.45;margin:9px 0 0;white-space:pre-wrap}
+.questions article>.field{border-left:3px solid var(--line);padding-left:13px;margin:13px 0 0}
+.questions .field p{font-size:14px;color:#555d6b;margin-top:3px}
+.questions article>section,.questions .media{margin:14px 0 0}
 summary{cursor:pointer;list-style:none;gap:14px;padding:18px 22px}
 summary::-webkit-details-marker{display:none}
 summary:hover{background:#fafafd}
@@ -122,8 +126,13 @@ textarea{font:13px/1.48 Consolas,monospace;background:#f8f8fb;resize:vertical}
  .matrix td,.matrix td:first-child,.matrix td:last-child{border:none;padding:0;min-width:0;white-space:normal}
  .matrix td:first-child{width:100%}.matrix td[data-platform]::before{display:block;content:attr(data-platform);font-size:12px;color:var(--muted);margin-bottom:4px}
  .file-actions a,.file-actions button{width:38px;height:38px}
- .design header{padding:14px 14px 0;gap:8px;flex-wrap:wrap}.design header strong{flex-basis:100%}
- .design footer{gap:6px}.design footer button{justify-content:flex-start}
+ .questions>article{padding:8px 14px 15px}
+ .questions header{gap:7px}
+ .questions .recipient{font-size:12px;gap:4px;padding:4px 7px}
+ .questions [data-copy]{min-height:42px}
+ .questions [data-copy] span span{display:none}
+ .questions [data-question-text]{font-size:15px;margin-top:3px}
+ .questions article>.field{padding-left:10px;margin-top:11px}
  .wrap{padding:0 15px}.bar .wrap{height:60px}.sub{display:none}.brand{font-size:18px}
  main.wrap{padding-top:25px}.meta{font-size:13px;gap:8px}.lead{font-size:15px}
  main>section{margin-top:24px}h2{font-size:18px}
@@ -138,6 +147,7 @@ textarea{font:13px/1.48 Consolas,monospace;background:#f8f8fb;resize:vertical}
  dialog form{max-height:92dvh}#choices{max-height:132px}
 }
 @media(max-width:370px){
+ .questions [data-copy]{padding-inline:0;font-size:12px;gap:4px}
  .bug>[data-retest] svg{display:none}
  .bug>[data-retest]{padding-inline:8px;font-size:12px}
 }
