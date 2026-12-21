@@ -100,44 +100,123 @@ async function copyQuestion(row) {
   }
 }
 
-function copyCard(row) {
-  const title = row.querySelector('strong').textContent;
-  const fields = [...row.querySelectorAll('article b,article p,article h3')];
-  const text = [title,...fields.map(el => el.textContent)].join('\n\n');
-  if (!navigator.clipboard?.write || !window.ClipboardItem) {
-    return navigator.clipboard.writeText(text).then(() => notice('Текст скопирован без вложений'));
+const planfixFields = [
+  ['environment','Окружение'],['steps','Шаги воспроизведения'],
+  ['expected','Ожидаемый результат'],['actual','Фактический результат'],
+  ['reproduced','Воспроизведение'],
+];
+const escapeHTML = value => value.replace(/[&<>"']/g,c=>({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;',
+})[c]).replace(/\r?\n/g,'<br>');
+const paragraph = (html,style='') => '<p style="color:#000;line-height:1.5;margin:0 0 12px;'+style+'">'+html+'</p>';
+const heading = value => paragraph('<strong>'+escapeHTML(value)+'</strong>','margin:16px 0 5px;');
+
+function numberedSteps(value) {
+  const lines=value.split(/\r?\n/).map(line=>line.trim().replace(/^(\d+)[.)]\s+\1[.)]\s+/, '$1. ')).filter(Boolean);
+  if(lines.some(line=>/^\d+[.)]\s/.test(line)))return lines.join('\n');
+  return lines.map((line,i)=>(i+1)+'. '+line.replace(/^[-•*]\s+/, '')).join('\n');
+}
+
+// Group identical values once. Only differing observations need platform labels.
+function planfixDescription(row) {
+  const title=row.querySelector('summary strong').textContent.trim();
+  const plain=[title],html=[paragraph('<strong>'+escapeHTML(title)+'</strong>','font-size:18px;')];
+  const systems=JSON.parse(row.querySelector('[data-copy]').dataset.environment||'[]');
+  const observations=[...row.querySelectorAll('article > section')];
+  for(const [key,name] of planfixFields){
+    const values=new Map();
+    for(const section of observations){
+      let value=section.querySelector('[data-field="'+key+'"] p')?.textContent.trim();
+      if(!value)continue;
+      if(key==='steps')value=numberedSteps(value);
+      if(!values.has(value))values.set(value,[]);
+      const platform=section.querySelector('h3')?.textContent;
+      if(platform)values.get(value).push(platform);
+    }
+    if(key==='actual' && !values.size){
+      const summary=row.querySelector('[data-field="summary"] p')?.textContent.trim();
+      if(summary)values.set(summary,[]);
+    }
+    const config=key==='environment'?systems:[];
+    if(!values.size && !config.length)continue;
+    const lines=[name];
+    html.push(heading(name));
+    for(const [value,platforms] of values){
+      const label=values.size>1 || (observations.length>1 && platforms.length<observations.length)
+        ? platforms.join(' · ') : '';
+      const prefix=label ? label+(key==='steps'?'\n':' — ') : '';
+      lines.push(prefix+value);
+      const rich=label ? '<strong>'+escapeHTML(label)+'</strong>'+(key==='steps'?'<br>':' — ') : '';
+      html.push(paragraph(rich+escapeHTML(value),key==='steps'?'line-height:1.7;':config.length?'margin-bottom:6px;':''));
+    }
+    if(config.length){
+      lines.push(...config.map(([label,value])=>'– '+label+' '+value));
+      html.push(paragraph(config.map(([label,value])=>
+        '–&nbsp;<strong>'+escapeHTML(label)+'</strong>&emsp;'+escapeHTML(value)
+      ).join('<br>'),'line-height:1.65;'));
+    }
+    plain.push(lines.join('\n'));
   }
-  const html = async () => {
-    const body = document.createElement('div');
-    for (const el of [row.querySelector('strong'),...fields]) {
-      const tag = el.tagName === 'P' ? 'span' : 'strong';
-      const block = document.createElement(tag);
-      block.textContent = el.textContent;
-      block.innerHTML = block.innerHTML.replaceAll('\n','<br>');
-      body.append(block,document.createElement('br'),document.createElement('br'));
+  return {plain,html};
+}
+
+async function inlineImage(img,remaining) {
+  const response=await fetch(img.src,{redirect:'error',signal:AbortSignal.timeout(20000)});
+  if(!response.ok || Number(response.headers.get('Content-Length'))>remaining)throw Error('Image unavailable');
+  const file=await response.blob();
+  if(!/^image\/(png|jpeg|gif|webp)$/.test(file.type) || !file.size || file.size>remaining)throw Error('Invalid image');
+  const url=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return {url,size:file.size};
+}
+
+async function planfixClipboard(row,rich) {
+  const {plain,html}=planfixDescription(row);
+  const images=[...row.querySelectorAll('figure img')];
+  const captions=[];
+  let remaining=32*1024*1024,skipped=0;
+  for(const [index,img] of images.entries()){
+    const label=img.closest('figure').querySelector('figcaption').textContent.trim();
+    const caption=/^скриншот\s*№?\s*\d+(?:[.):\s]|$)/i.test(label)?label:'Скриншот '+(index+1)+'. '+label;
+    if(rich){
+      let file;
+      try {file=await inlineImage(img,remaining);}
+      catch {skipped++;continue;}
+      remaining-=file.size;
+      if(!captions.length)html.push(heading('Материалы'));
+      const width=img.naturalWidth?' width="'+Math.min(640,img.naturalWidth)+'"':'';
+      html.push(paragraph('<img src="'+file.url+'" alt="'+escapeHTML(caption)+'"'+width+
+        ' style="max-width:100%;height:auto">','margin:12px 0 4px;'));
+      html.push(paragraph(escapeHTML(caption),'font-size:14px;'));
     }
-    let remaining = 8*1024*1024;
-    for (const img of row.querySelectorAll('figure img')) {
-      const resp = await fetch(img.src, { redirect: 'error' });
-      if (!resp.ok) continue;
-      const blob = await resp.blob();
-      if (!blob.type.startsWith('image/') || blob.size > remaining) continue;
-      remaining -= blob.size;
-      const pic = document.createElement('img');
-      pic.src = await new Promise((resolve,reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-      pic.width = Math.min(img.naturalWidth || 640,640);
-      body.append(pic,document.createElement('br'));
-    }
-    return new Blob([body.innerHTML],{ type:'text/html' });
-  };
-  return navigator.clipboard.write([new ClipboardItem({
-    'text/plain': new Blob([text],{ type:'text/plain' }), 'text/html': html(),
-  })]).then(() => notice(row.querySelector('figure') ? 'Скопировано. Видео и крупные файлы приложи отдельно.' : 'Скопировано для Planfix'));
+    captions.push(caption);
+  }
+  if(captions.length)plain.push('Материалы\n'+captions.join('\n'));
+  return {html:html.join(''),plain:plain.join('\n\n'),skipped};
+}
+
+async function copyCard(row) {
+  const rich=!!(navigator.clipboard?.write && window.ClipboardItem);
+  const payload=planfixClipboard(row,rich);
+  if(rich){
+    // Start the write inside the user gesture, before authenticated image fetches finish.
+    const part=(key,type)=>payload.then(data=>new Blob([data[key]],{type}));
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html':part('html','text/html'),'text/plain':part('plain','text/plain'),
+    })]);
+  }else{
+    await navigator.clipboard.writeText((await payload).plain);
+  }
+  const {skipped}=await payload;
+  const warnings=[];
+  if(!rich && row.querySelector('figure img'))warnings.push('Изображения приложи отдельно.');
+  if(skipped)warnings.push('Пропущено изображений — '+skipped+'. Приложи их отдельно.');
+  if(row.querySelector('video'))warnings.push('Видео приложи отдельно.');
+  notice(['Скопировано для Planfix',...warnings].join(' · '));
 }
 
 function update() {
@@ -226,7 +305,9 @@ for (const button of document.querySelectorAll('[data-item] [data-copy]')) {
     continue;
   }
   button.onclick = async () => {
+    button.disabled = true;
     try { await copyCard(row); } catch { notice('Не удалось скопировать. Проверь доступ к буферу.'); }
+    finally { button.disabled = false; }
   };
 }
 // Saved HTML may still contain the old per-card buttons.

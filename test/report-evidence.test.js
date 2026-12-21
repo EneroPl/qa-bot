@@ -2,10 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalize,prepare,fixedHeading} from '../src/report.js';
 import {render} from '../src/render.js';
+import {planfixEnvironment} from '../src/configuration.js';
 
 const system=(platform,extra={})=>({platform,deviceType:platform==='pc'?'desktop':platform==='backend'?'server':'phone',...extra});
 const issue={id:'B1',title:'Имя сбросилось',steps:['Переименовать','Заново открыть'],environment:'Сборка 50',
   expected:'Новое имя',actual:'Старое имя'};
+
+test('Для Planfix берутся только подтверждённые конфигурации бага и известные сборки',()=>{
+  const systems=[
+    system('pc',{browser:'Chrome',browserVersion:'158',os:'Windows',viewport:{width:1280,height:930},locale:'ru-RU'}),
+    system('android',{model:'Pixel 7',os:'Android',osVersion:'14',appVersion:'3.19',build:'42',locale:'ru-RU'}),
+  ];
+  const bug={...issue,systems,variants:{ios:{environment:'Не проверялось'}}};
+  assert.deepEqual(planfixEnvironment(bug,[['Ветка','canary']]),[
+    ['Ветка','canary'],['Браузер','Chrome 158 · Windows · 1280 × 930 px'],
+    ['Система','Android 14'],['Приложение','Android 14 · 3.19 · сборка 42'],
+    ['Язык','ru-RU'],['Устройство','Компьютер / Телефон · Pixel 7'],
+  ]);
+  assert.deepEqual(planfixEnvironment(issue),[]);
+  const branch=system('backend',{environment:'custom',branch:'feature/a',deviceType:'unknown'});
+  assert.deepEqual(planfixEnvironment({systems:[branch]},[['Ветка','develop']]),[['Ветка','feature/a']]);
+});
+
 function compile(bug,extra={}){
   const platform=bug.systems?.[0].platform??bug.platforms?.[0]??'pc';
   const input={checks:[{name:'Имя',cells:{[platform]:'fail'}}],issues:[bug],...extra};

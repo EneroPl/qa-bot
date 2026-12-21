@@ -1,4 +1,5 @@
 import { buildFields, fixedHeading, label, marks } from './report.js';
+import { planfixEnvironment } from './configuration.js';
 
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 const icons = {
@@ -14,9 +15,9 @@ const icons = {
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
 const headings = { bug:'Баги', fixed:fixedHeading };
 const recipients = { design:'Дизайнеру', developer:'Разработчику' };
-const field = ([title,value]) => `<div class="field"><b>${h(title)}</b><p>${h(value)}</p></div>`;
+const field = ([title,value,key]) => `<div class="field"${key ? ` data-field="${key}"` : ''}><b>${h(title)}</b><p>${h(value)}</p></div>`;
 
-function card(item, i, section) {
+function card(item, i, section, builds) {
   const { common, variants } = section;
   const body = variants.map(v => `<section>
     ${v.devices.length ? `<h3>${v.devices.map(k=>h(label(k))).join(' · ')}</h3>` : ''}
@@ -49,7 +50,7 @@ function card(item, i, section) {
     <div class="inner">
       <article>${common.map(field).join('')}${body}${section.facts.map(field).join('')}</article>
       ${media}
-      ${section.group==='fixed' ? '' : `<footer><button data-copy>${icon('copy')}Скопировать в Planfix</button></footer>`}
+      ${section.group==='fixed' ? '' : `<footer><button data-copy data-environment="${h(JSON.stringify(planfixEnvironment(item,builds)))}">${icon('copy')}Скопировать в Planfix</button></footer>`}
     </div></details>`;
 }
 
@@ -90,8 +91,9 @@ const modal = `<dialog aria-labelledby="title"><form>
   </form></dialog>`;
 
 export function render(report, sections) {
+  const builds=buildFields(report);
   const groups = Object.entries(headings).map(([kind,title]) => {
-    const cards = report.items.map((b,i) => sections[i].group === kind ? card(b,i,sections[i]) : '').filter(Boolean);
+    const cards = report.items.map((b,i) => sections[i].group === kind ? card(b,i,sections[i],builds) : '').filter(Boolean);
     return cards.length ? `<section class="${kind}"><h2>${icon(kind)}${title}<small>${cards.length}</small></h2>
       ${kind === 'bug' ? `<button class="primary" type="button" data-retest aria-haspopup="dialog">${icon('retest')}Сгенерировать ретест</button>` : ''}
       <div class="panel">${cards.join('')}</div></section>` : '';
@@ -113,7 +115,7 @@ export function render(report, sections) {
     </div></header>
     <main class="wrap"><div class="meta"><span>${h(report.tag)}</span>Задача №${report.task} <i></i>
     ${new Date(report.date).toLocaleDateString('ru-RU',{ day:'numeric',month:'long', year:'numeric',timeZone:'Europe/Moscow' })}
-    ${buildFields(report).map(([name,value])=>`<i></i><span class="build">${name} — ${h(value)}</span>`).join('')}</div>
+    ${builds.map(([name,value])=>`<i></i><span class="build">${name} — ${h(value)}</span>`).join('')}</div>
     <h1>${h(report.title)}</h1>
     ${report.decision ? `<p class="lead">${h(report.decision)}</p>` : ''}
     ${groups}${questionList}${report.checks.length ? matrix(report) : ''}</main>${modal}

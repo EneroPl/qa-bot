@@ -180,11 +180,11 @@ function variant(item,device) {
 
 function fields(data,original=false){
   return [
-    ['Исходное окружение',env(data.environment)],
-    ['Шаги воспроизведения',steps(data.steps)],
-    ['Ожидаемый результат',text(data.expected)],
-    [original?'Исходный факт':'Фактический результат',text(data.actual)],
-    ['Воспроизведение',text(data.reproduced)],
+    ['Исходное окружение',env(data.environment),'environment'],
+    ['Шаги воспроизведения',steps(data.steps),'steps'],
+    ['Ожидаемый результат',text(data.expected),'expected'],
+    [original?'Исходный факт':'Фактический результат',text(data.actual),'actual'],
+    ['Воспроизведение',text(data.reproduced),'reproduced'],
   ].filter(([,value])=>value);
 }
 
@@ -267,7 +267,7 @@ export function prepare(report) {
       summary = summary.slice(0,-fix.length).trimEnd();
     }
     const common = [];
-    if (summary) common.push(item.kind==='bug' ? ['Описание',kitTextOnly(summary)] : ['Обоснование',summary]);
+    if (summary) common.push(item.kind==='bug' ? ['Описание',kitTextOnly(summary),'summary'] : ['Обоснование',summary]);
     if (fixed && item.systems?.length) {
       common.push(['Конфигурации', item.systems.map(row =>
         [systemPlatforms[row.platform],configuration(row)].filter(Boolean).join(' · ')).join('\n')]);

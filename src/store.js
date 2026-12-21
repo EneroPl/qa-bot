@@ -47,9 +47,9 @@ function counts(items) {
 }
 
 // Rebuild legacy views on demand. Never rewrite published reports or their media.
-const reportVersion=3;
+const reportVersion=4;
 function storedReport(dir,meta) {
-  if(meta.planfixId || (meta.reportVersion>=reportVersion && meta.fixedBugs!=null))return {dir,meta};
+  if(meta.reportVersion>=reportVersion && meta.fixedBugs!=null)return {dir,meta};
   const document=join(dir,'report.json');
   if(meta.bugs && meta.fixedBugs==null) {
     try {
@@ -58,6 +58,10 @@ function storedReport(dir,meta) {
     } catch { /* Preserve the original counts if the document is unavailable. */ }
   }
   return {dir,meta,view(part) {
+    // Version 4 only changes the HTML. Keep serving the existing data and retest templates.
+    if(part!=='index.html' && (meta.reportVersion>=3 || meta.planfixId)){
+      return part.endsWith('.json') ? read(join(dir,part)) : readFileSync(join(dir,part),'utf8');
+    }
     try {
       const report=read(document);
       check(report?.id===meta.id && report.task===meta.task && report.rid===meta.rid,'Несовпадение отчёта.');
