@@ -5,6 +5,7 @@ import { byTask, candidates, documentCaption, options, retest, sendMarkdown, usa
 import { dispatchButton, dispatchMenu, reportButtons } from './dispatch.js';
 import { html } from './telegram.js';
 import { statsMessage } from './stats.js';
+import { testCasesFile } from './test-cases.js';
 
 const button=(text,key)=>({text,callback_data:'v2:'+key});
 const copy=(text,value)=>({text,copy_text:{text:value}});
@@ -143,6 +144,7 @@ ${note}
         if(args[0]!=='demo') return send({...html`<b>QA Kit подключён</b>
 
 /retest — подготовить файл для ретеста
+/test_cases — скачать тест-кейсы задачи, бага или релиза
 /stats — сравнить качество релизов
 /sync — обновить релиз или задачу
 /sync_task — обновить задачу без подзадач
@@ -162,11 +164,16 @@ ${note}
       return send(cmd==='user_id'?html`<b>Твой ID</b> · <code>${user}</code>`:
         html`<b>ID чата</b> · <code>${chat}</code>`);
     }
+    if(!dm && cmd==='test_cases') return send(html`Введи в этом чате <code>@${app.username} /test_cases 126827</code>, подставив свой номер.`);
     if(!dm) return send(html`Открой бота в личном чате.
 
 <b>Ретест в этом чате</b>
 Введи @${app.username} и номер задачи или бага.`);
 
+    if(!q && cmd==='test_cases'){
+      const file=testCasesFile(app,args.join(' '));
+      return await sendMarkdown(call,app,user,file,{caption:file.caption,caption_entities:file.caption_entities});
+    }
     if(cmd==='stats'){
       const body=statsMessage(app,user,args);
       return q?call('editMessageText',{chat_id:chat,message_id:msg.message_id,...body}):send(body);

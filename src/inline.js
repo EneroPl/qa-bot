@@ -1,11 +1,33 @@
 import { byTask, documentCaption, documentTitle, options, retest, sendMarkdown } from './retest.js';
 import { Problem } from './state.js';
+import { testCasesFile } from './test-cases.js';
+
+async function inlineCases(input,call,app,user,current) {
+  try {
+    const file=testCasesFile(app,input);
+    const id=await sendMarkdown(call,app,user,file,{temporary:true});
+    if(!id)throw new Error('Telegram file ID missing');
+    if(!current() || !app.state.registered(user))return [];
+    return [{type:'document',id:file.id,document_file_id:id,title:file.title,
+      description:file.filename,caption:file.caption,caption_entities:file.caption_entities}];
+  } catch(e) {
+    if(!current() || !app.state.registered(user))return [];
+    const message=e instanceof Problem?e.message:'Не удалось собрать файл. Попробуй повторить запрос в личном чате.';
+    return [{type:'article',id:'test_cases-help',title:'Тест-кейсы',description:message,
+      input_message_content:{message_text:message}}];
+  }
+}
 
 export async function inlineRetest(query,call,app,current=()=>true) {
   const answer={inline_query_id:query.id,is_personal:true,cache_time:0,results:[],next_offset:''};
   const user=query.from?.id;
   // Never offer a task picker or redirect to the bot while arguments are being typed.
   if(Number.isSafeInteger(user) && app.state.registered(user) && !query.offset) {
+    const cases=query.query.trim().match(/^\/?test_cases(?:\s+([\s\S]*))?$/i);
+    if(cases){
+      answer.results=await inlineCases(cases[1]??'',call,app,user,current);
+      return call('answerInlineQuery',answer);
+    }
     const input=query.query.trimStart().replace(/^\/?retest\s+/i,'');
     const [raw,...args]=input.split(/\s+/);
     if(/^[№#]?[1-9]\d{0,9}$/.test(raw) && !args.includes('')) {

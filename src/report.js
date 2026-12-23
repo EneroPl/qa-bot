@@ -1,6 +1,7 @@
 import { check, number } from './state.js';
 import { kitDevices, kitVariant, kitTextOnly } from './devices.js';
 import { configuration, systemPlatforms } from './configuration.js';
+import { normalizeCases } from './case-materials.js';
 
 export const fixedHeading = 'Баги, исправленные в ходе проверки';
 export const isDevelopmentFix = item => item.kind === 'bug' &&
@@ -164,6 +165,7 @@ export function normalize(input, task, release, id, files) {
   check(devices.length <= 16, 'Слишком много платформ.');
   return {
     id, rid: release.id, task: task.id, title: task.name, tag: release.tag, devices,
+    ...(input.testCases!==undefined && {testCases:normalizeCases(input.testCases,bugs)}),
     date: new Date().toISOString(), build: text(input.branch) || text(input.frontend),
     branch:text(input.branch), frontend:text(input.frontend), backend:text(input.backend), retests,
     decision: text(input.recap?.decision) || text(input.decision) || text(input.summary),

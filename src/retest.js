@@ -227,7 +227,7 @@ export async function sendMarkdown(call,app,user,file,{temporary=false,markup,ca
     try {
       await call('deleteMessage',{chat_id:user,message_id:sent.message_id});
     } catch {
-      console.warn('Не удалось убрать временную копию файла ретеста.');
+      console.warn('Не удалось убрать временную копию файла.');
     }
   }
   return id;

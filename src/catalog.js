@@ -7,6 +7,7 @@ const entries = [
   ['sync','Обновить релиз или задачу с подзадачами'],
   ['sync_task','Обновить задачу без подзадач'],
   ['retest','Ретест по номеру задачи или бага Planfix'],
+  ['test_cases','Тест-кейсы задачи, бага или релиза в Markdown'],
   ['stats','Качество продукта и сравнение релизов'],
 ];
 export const commandsFor = paired => entries.slice(0,paired ? entries.length : 1)

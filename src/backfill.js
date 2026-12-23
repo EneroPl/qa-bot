@@ -25,7 +25,7 @@ export function matchBug(records,task,bug) {
 }
 
 // A status change must not invalidate the report needed for a retest.
-function revisionOf(release,task,bug) {
+export function revisionOf(release,task,bug) {
   return digest(JSON.stringify(['pf-v1',release.id,task.id,bug.test,bug.parent,
     bug.id,bug.name,bug.description])).slice(0,32);
 }

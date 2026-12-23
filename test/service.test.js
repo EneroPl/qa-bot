@@ -130,6 +130,29 @@ async function message(app,text) {
 async function pair(app) {
   return (await message(app,'/start')).reply_markup.inline_keyboard[0][0].copy_text.text;
 }
+test('Материалы тест-кейсов принимаются в обычном JSON и multipart и доступны только по авторизации',async t=>{
+  const app=await local(t);
+  const url=app.origin+'/api/reports';
+  const auth={authorization:'Bearer '+app.state.exchange(await pair(app))};
+  const cases=Array.from({length:5},(_,i)=>({id:'C'+i,title:'Экран '+i,steps:['Открой экран '+i],expected:'Есть дата.'}));
+  const input={...report,testCases:{preparation:'Создай встречу.',cases}};
+  const post=(body,headers)=>fetch(url,{method:'POST',body,headers});
+  const headers={'content-type':'application/json'};
+  assert.equal((await post(JSON.stringify(input),headers)).status,401);
+  const invalid={...input,testCases:{bugs:[{issueId:'Q'}]}};
+  assert.equal((await post(JSON.stringify(invalid),{...headers,...auth})).status,422);
+  const json=await post(JSON.stringify(input),{...headers,...auth});
+  const form=new FormData();
+  form.set('report',JSON.stringify(input));
+  const multipart=await post(form,auth);
+  assert.equal(json.status,201);
+  assert.equal(multipart.status,201);
+  const {id}=await json.json();
+  assert.equal((await multipart.json()).id,id);
+  const path=url+'/'+id+'/report.json';
+  assert.equal((await fetch(path)).status,401);
+  assert.deepEqual((await fetch(path,{headers:auth}).then(r=>r.json())).testCases,input.testCases);
+});
 test('Очередь доступна только QA Kit. Маршрут определяет сервер, окружения и результаты запрещены',async t=>{
   const app=await local(t);
   const url=app.origin+'/api/requests/unreported';
