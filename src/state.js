@@ -75,6 +75,8 @@ export function createState(root, owner, clock = Date.now) {
     // Per-report proof, independent of device tokens. No Telegram ID on disk in the journal.
     reportAuthor: (id,user) => createHmac('sha256',key)
       .update(JSON.stringify(['qa-bot/report-author/v1',id,user])).digest('hex'),
+    journalCursorTag: (user,task,position) => createHmac('sha256',key)
+      .update(JSON.stringify(['qa-bot/journal-cursor/v1',user,task,position])).digest('base64url'),
     deviceUsers: () => [...new Set([Number(owner),...data.devices.map(d=>d.user)])],
     isOwner: user => String(user) === owner,
     releases: () => [...data.releases],

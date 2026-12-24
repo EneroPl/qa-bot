@@ -197,8 +197,13 @@ export function httpServer(app) {
     }));
     const receipt = path.match(/^\/api\/requests\/([\w-]{12,100})$/);
     if (get && receipt) return send({id:store.receipt(user,receipt[1])});
-    // Only the authenticated API has this route. Browser sessions and report
+    // Only the authenticated API has these routes. Browser sessions and report
     // tickets cannot be used even by the author to read the private directory.
+    const taskJournals=path.match(/^\/api\/tasks\/([^/]+)\/journals$/);
+    if(taskJournals){
+      check(get,'Метод не поддерживается.',405);
+      return send(app.journals.byTask(store,user,taskJournals[1],new URL(req.url,origin).searchParams));
+    }
     const journal=path.match(/^\/api\/reports\/([a-f0-9]{32})\/journals(?=\/|$)(.*)$/);
     if(journal){
       const [,id,suffix]=journal;

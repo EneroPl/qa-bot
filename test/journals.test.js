@@ -48,7 +48,7 @@ function journal(id){
     ]};
 }
 
-async function local(t,policy=enabled){
+async function local(t,policy=enabled,planfix=fixture){
   const root=mkdtempSync(join(tmpdir(),'qa-journal-'));
   const env={QA_DATA:root,QA_OWNER_ID:String(owner),QA_PLANFIX_ORIGIN:'https://example.planfix.ru'};
   let app;
@@ -59,7 +59,7 @@ async function local(t,policy=enabled){
     await once(probe,'listening');
     const origin='http://127.0.0.1:'+probe.address().port;
     await new Promise(resolve=>probe.close(resolve));
-    app=await startService({...env,QA_ORIGIN:origin,...config},fixture);
+    app=await startService({...env,QA_ORIGIN:origin,...config},planfix);
     return app;
   }
   await restart();
@@ -88,8 +88,146 @@ async function local(t,policy=enabled){
   return {app,restart,token,other,request,receipt,get,upload,add,id,path,base,one,reviews,doc,dir,privateDir:join(dir,'.journals')};
 }
 
+const taskUrl='/api/tasks/901/journals';
+const emptyTask={task:'901',runs:[],next:null};
+test('Поиск по задаче возвращает только свои прогоны и только фактические пары кейс-платформа',async t=>{
+  const {app,upload,add,get,request,other,doc,id}=await local(t);
+  assert.deepEqual(await get(taskUrl),emptyTask);
+  assert.equal((await upload()).status,201);
+  assert.equal((await add()).status,201);
+  const own={report:id,run,mode:'full',started,ended:started+100,complete:false,rid:'800',tag:'v0.9.0',
+    cases:[{id:'C1',platforms:['pc','ios']},{id:'C2',platforms:['pc']}]};
+  assert.deepEqual(await get(taskUrl),{task:'901',runs:[own],next:null});
+  assert.deepEqual(await get(taskUrl,{bearer:other}),emptyTask);
+  assert.deepEqual(await get('/api/tasks/9999999999/journals',{bearer:other}),{...emptyTask,task:'9999999999'});
+  const foreign=await app.store.save(owner,'different-author',report);
+  const privateRun={...doc,report:foreign,events:[{kind:'plan',origin:'kit',case:'Private',text:'Скрытая проверка.'}]};
+  assert.equal((await request('/api/reports/'+foreign+'/journals',{key:run,body:privateRun,bearer:other})).status,201);
+  assert.deepEqual(await get(taskUrl),{task:'901',runs:[own],next:null});
+  assert.deepEqual(await get(taskUrl,{bearer:other}),{task:'901',next:null,
+    runs:[{...own,report:foreign,cases:[{id:'Private',platforms:[]}]}]});
+  const noCases={...doc,run:'1122334455667788',events:[],ended:started+101};
+  assert.equal((await upload(noCases)).status,201);
+  assert.deepEqual((await get(taskUrl)).runs,[{...own,run:noCases.run,ended:noCases.ended,cases:[]},own]);
+  for(const task of ['0','01','12345678901','-2','bad'])
+    assert.equal((await request('/api/tasks/'+task+'/journals')).status,422);
+  assert.equal((await request(taskUrl,{body:{}})).status,405);
+  assert.equal((await request(taskUrl,{bearer:'qa_invalid'})).status,401);
+});
+
+test('Поиск видит архивные релизы, допроверки и отчёты за пределами 50 новейших',async t=>{
+  const planfix=(id,offset)=>id==='801'?{...fixture('800'),id:801,name:'Релиз v 1.0.1',status:{name:'Архив'}}:
+    fixture(id,offset);
+  const {app,restart,id,upload,get,request}=await local(t,enabled,planfix);
+  assert.equal((await upload()).status,201);
+  await app.sync.add(owner,'801');
+  const second=await app.store.save(author,'supplement-00001',{...report,release:'801'});
+  const extra={...journal(second),base:id,mode:'supplement',complete:true,started:started+100,ended:started+200,
+    events:[{kind:'plan',origin:'kit',case:'C9',text:'Проверить форму.'},
+      {kind:'observe',origin:'test',case:'C9',platform:'a14',text:'Форма открыта.'},
+      {kind:'observe',origin:'test',platform:'backend',text:'Общий факт.'}]};
+  delete extra.task;
+  assert.equal((await request('/api/reports/'+second+'/journals',{key:run,body:extra})).status,201);
+  for(let n=0;n<52;n++){
+    const unrelated=await app.store.save(author,'other-task-report-'+n,{...report,task:'902',issues:[]});
+    if(!n)app.journals.open(app.store,author,unrelated).save({...journal(unrelated),task:'902'},run);
+  }
+  app.state.track(owner,'800',false);
+  await restart();
+  const latest=await get('/api/reports');
+  assert.equal(latest.length,50);
+  assert(latest.every(r=>r.task==='902'));
+  const result=await get(taskUrl);
+  assert.equal(result.next,null);
+  assert.equal(result.runs.length,2);
+  assert.deepEqual(result.runs[0],{report:second,run,base:id,mode:'supplement',complete:true,
+    started:extra.started,ended:extra.ended,rid:'801',tag:'v1.0.1',cases:[{id:'C9',platforms:['a14']}]});
+  assert.equal(result.runs[1].report,id);
+  assert.equal(result.runs[1].rid,'800');
+  assert.equal((await get('/api/tasks/902/journals')).runs.length,1);
+});
+
+test('Курсор учитывает одинаковые времена и ID прогонов, привязан к задаче и автору',async t=>{
+  const {app,id,request,get,restart,other}=await local(t);
+  const second=await app.store.save(author,'pagination-00002',report);
+  const expected=[];
+  for(const reportId of [id,second]){
+    const access=app.journals.open(app.store,author,reportId);
+    for(let n=0;n<22;n++){
+      const key=n.toString(16).padStart(16,'0');
+      access.save({...journal(reportId),run:key,events:[]},key);
+      expected.push(key+reportId);
+    }
+  }
+  const first=await get(taskUrl);
+  assert.equal(first.runs.length,20);
+  assert.match(first.next,/^[A-Za-z0-9_-]{1,256}$/);
+  const cursor='?cursor='+first.next;
+  const tampered=cursor.slice(0,-1)+(cursor.endsWith('A')?'B':'A');
+  for(const suffix of [tampered,'?cursor=','?cursor=abc','?cursor=***','?cursor='+'A'.repeat(257),
+    cursor+'&cursor='+first.next,cursor+'&other=1','?offset=5']){
+    const response=await request(taskUrl+suffix);
+    assert.equal(response.status,422);
+    assert.deepEqual(Object.keys(await response.json()),['error']);
+  }
+  assert.equal((await request(taskUrl+cursor,{bearer:other})).status,422);
+  assert.equal((await request('/api/tasks/902/journals'+cursor)).status,422);
+  const restarted=await restart();
+  assert.deepEqual(await get(taskUrl),first);
+  const access=restarted.journals.open(restarted.store,author,id);
+  access.save({...journal(id),started:started+1,events:[]},run);
+  const next=await get(taskUrl+cursor);
+  assert.equal(next.runs.length,20);
+  assert.notEqual(next.next,first.next);
+  const last=await get(taskUrl+'?cursor='+next.next);
+  assert.equal(last.next,null);
+  assert.equal(last.runs.length,4);
+  assert.deepEqual([...first.runs,...next.runs,...last.runs].map(r=>r.run+r.report),expected.sort().reverse());
+  assert.equal((await get(taskUrl)).runs[0].run,run);
+});
+
+test('Истечение граничной записи не сдвигает страницы и не раскрывает старые прогоны',async t=>{
+  const {app,id,get,doc}=await local(t);
+  let now=Date.now();
+  app.journals=createJournals(app.state,enabled,()=>now);
+  const access=app.journals.open(app.store,author,id);
+  for(let n=0;n<20;n++){
+    const key=n.toString(16).padStart(16,'0');
+    access.save({...doc,run:key,events:[]},key);
+  }
+  now+=1000;
+  access.save({...doc,started:started-1},run);
+  const first=await get(taskUrl);
+  assert(first.next);
+  now+=30*86400000-1000;
+  const second=await get(taskUrl+'?cursor='+first.next);
+  assert.deepEqual(second,await get(taskUrl));
+  assert.deepEqual(second.runs.map(r=>r.run),[run]);
+  assert.equal(second.next,null);
+  now+=1000;
+  assert.deepEqual(await get(taskUrl),emptyTask);
+});
+
+test('Большие наборы кейсов делятся на страницы целыми прогонами',async t=>{
+  const {get,upload,doc}=await local(t);
+  const events=Array.from({length:3000},(_,n)=>({case:'C'+n+'.abc'.repeat(17),kind:'plan',origin:'kit',text:'Шаг.'}));
+  const keys=['aaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbb'];
+  for(const key of keys)assert.equal((await upload({...doc,events,run:key})).status,201);
+  const page=await get(taskUrl);
+  assert(Buffer.byteLength(JSON.stringify(page))<=512*1024);
+  assert.equal(page.runs.length,1);
+  assert.equal(page.runs[0].cases.length,3000);
+  assert(page.next);
+  const second=await get(taskUrl+'?cursor='+page.next);
+  assert.deepEqual([page.runs[0].run,second.runs[0].run],keys.reverse());
+  assert.equal(second.runs[0].cases.length,3000);
+  assert.equal(second.next,null);
+});
+
 test('Хранение выключено по умолчанию. Привязку старого отчёта нельзя присвоить задним числом',async t=>{
   const {app,restart,upload,request,get,receipt,id,base,privateDir}=await local(t,{});
+  assert.equal((await request(taskUrl)).status,403);
+  assert.equal((await request(taskUrl,{bearer:null})).status,401);
   assert.equal((await request(base)).status,403);
   assert.equal((await upload()).status,403);
   assert.equal((await request(base,{bearer:null})).status,401);
@@ -97,6 +235,7 @@ test('Хранение выключено по умолчанию. Привяз�
   assert.throws(()=>createJournals(app.state,{QA_JOURNAL_ENABLED:'1'}));
   assert.throws(()=>createJournals(app.state,{...enabled,QA_JOURNAL_CLEANUP_MINUTES:'0'}));
   await restart(enabled);
+  assert.deepEqual(await get(taskUrl),emptyTask);
   assert.equal((await upload()).status,404);
   assert.deepEqual(await get('/api/requests/'+receipt),{id});
   assert.equal((await request('/api/reports',{key:receipt,body:report})).status,201);
@@ -170,12 +309,15 @@ test('Чужой отчёт и отсутствующий неразличимы
   const browser={headers:{cookie},bearer:null};
   assert.equal((await request('/r/'+id+'/',browser)).status,200);
   assert.equal((await request(one,browser)).status,401);
+  assert.equal((await request(taskUrl,browser)).status,401);
+  assert.equal((await request(taskUrl,{bearer:ticket})).status,401);
   for(const part of ['journals','journals/'+run,'.journals/'+run+'/data.json','.journals/owner.json']){
     assert.equal((await request('/r/'+id+'/'+part,browser)).status,404);
   }
   assert.equal((await request(base,{bearer:ticket})).status,401);
   assert.equal((await request(base,{headers:{origin:'https://other.example'},body:{}})).status,403);
   app.state.revoke(author);
+  assert.equal((await request(taskUrl)).status,401);
   assert.equal((await request(base)).status,401);
   assert.equal((await add()).status,401);
 });

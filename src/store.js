@@ -98,6 +98,10 @@ export function store(state, journals) {
     return [...reports.values()].map(({meta}) => meta).filter(m=>withSample || !m.sample)
       .sort((a,b) => Number(!!a.sample)-Number(!!b.sample) || b.date.localeCompare(a.date));
   }
+  // Archived releases remain searchable. No global sort or recent-report limit.
+  function* forTask(task) {
+    for(const entry of reports.values())if(entry.meta.task===task)yield entry;
+  }
   function get(id) {
     check(reports.has(id), 'Отчёт не найден.', 404);
     return reports.get(id);
@@ -180,5 +184,5 @@ export function store(state, journals) {
     }
     return publish(id,fingerprint,input,files,{sample});
   }
-  return { list, get, save, index, backfill, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
+  return { list, forTask, get, save, index, backfill, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
 }

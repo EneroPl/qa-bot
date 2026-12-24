@@ -1,8 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
-import { check, read } from './state.js';
+import { check, number, read } from './state.js';
 import { filters, validateJournal, validateReview } from './journal-schema.js';
 
 const privateDir='.journals';
@@ -13,6 +14,42 @@ const children=path=>readdirSync(path,{withFileTypes:true})
   .filter(d=>d.isDirectory() && shortId.test(d.name)).map(d=>d.name);
 const put=(dir,file,data)=>writeFileSync(join(dir,file),JSON.stringify(data),{mode:0o600,flag:'wx'});
 const missing='Отчёт не найден.';
+const invalidCursor='Неверный курсор QA Journal. Начни поиск заново.';
+const pageSize=20;
+const maxPageBytes=512*1024;
+
+// A run ID is unique only within a report. The final tie-breaker keeps
+// identical timestamps and reused run IDs stable across service restarts.
+function newest(a,b) {
+  return b.started-a.started || b.ended-a.ended || b.run.localeCompare(a.run)
+    || b.report.localeCompare(a.report);
+}
+
+function runCases(events) {
+  const cases=new Map();
+  for(const {case:id,platform} of events){
+    if(!id)continue;
+    if(!cases.has(id))cases.set(id,new Set());
+    if(platform)cases.get(id).add(platform);
+  }
+  return Array.from(cases,([id,platforms])=>({id,platforms:[...platforms]}));
+}
+
+// The signed boundary remains usable after its report or run expires.
+function pageStart(params,sign) {
+  if(!params.size)return;
+  const cursor=params.get('cursor');
+  check(params.size===1 && cursor && /^[A-Za-z0-9_-]{44,256}$/.test(cursor),invalidCursor);
+  const position=cursor.slice(0,-43);
+  check(timingSafeEqual(Buffer.from(sign(position)),Buffer.from(cursor.slice(-43))),invalidCursor);
+  const [started,ended,run,report]=JSON.parse(Buffer.from(position,'base64url').toString('utf8'));
+  return {started,ended,run,report};
+}
+
+function pageEnd({started,ended,run,report},sign) {
+  const position=Buffer.from(JSON.stringify([started,ended,run,report])).toString('base64url');
+  return position+sign(position);
+}
 
 // Publish a non-empty directory in one rename. Even concurrent writers cannot
 // replace an existing run or review. JSON field order is irrelevant on replay.
@@ -68,12 +105,56 @@ export function createJournals(state,env,clock=Date.now) {
     catch{console.warn('Не удалось очистить просроченный журнал.');}
   }
 
+  function ownedRoot({dir,meta},user) {
+    const root=join(dir,privateDir);
+    if(!meta.sample && !meta.planfixId && present(dir) && directory(root) &&
+      read(join(root,'owner.json'))===state.reportAuthor(meta.id,user))return root;
+  }
+
+  function byTask(store,user,task,params) {
+    check(enabled,'Хранение QA Journal выключено.',403);
+    number(task);
+    const sign=position=>state.journalCursorTag(user,task,position);
+    const after=pageStart(params,sign);
+    const candidates=[];
+    for(const entry of store.forTask(task)){
+      const root=ownedRoot(entry,user);
+      if(!root)continue;
+      const {id:report,rid,tag}=entry.meta;
+      for(const run of children(root)){
+        const info=active(root,run);
+        if(!info)continue;
+        const {mode,started,ended,complete}=info;
+        const item={report,run,mode,started,ended,complete,rid,tag};
+        if(!after || newest(item,after)>0)candidates.push(item);
+      }
+    }
+    candidates.sort(newest);
+    // Load event bodies only for this page. Never merge in report checks,
+    // other runs, reviews or the base document of a supplement.
+    const runs=[];
+    let bytes=0;
+    for(const item of candidates.slice(0,pageSize)){
+      const {report,run}=item;
+      const doc=read(join(store.get(report).dir,privateDir,run,'data.json'));
+      check(doc?.report===report && doc.run===run && (!doc.task || doc.task===task),
+        'Не удалось прочитать прогон QA Journal.',500);
+      const row={...item,cases:runCases(doc.events)};
+      if(doc.base)row.base=doc.base;
+      bytes+=Buffer.byteLength(JSON.stringify(row))+1;
+      if(runs.length && bytes>maxPageBytes-512)break;
+      runs.push(row);
+    }
+    const next=runs.length<candidates.length?pageEnd(runs.at(-1),sign):null;
+    return {task,runs,next};
+  }
+
   function open(store,user,id) {
     check(enabled,'Хранение QA Journal выключено.',403);
-    const {dir,meta}=store.get(id);
-    const root=join(dir,privateDir);
-    check(!meta.sample && !meta.planfixId && present(dir) && directory(root) &&
-      read(join(root,'owner.json'))===state.reportAuthor(id,user),missing,404);
+    const entry=store.get(id);
+    const {meta}=entry;
+    const root=ownedRoot(entry,user);
+    check(root,missing,404);
 
     function runDir(run){
       check(shortId.test(run) && active(root,run),'Прогон не найден.',404);
@@ -153,5 +234,5 @@ export function createJournals(state,env,clock=Date.now) {
     timer.unref();
     return ()=>{stopped=true;clearInterval(timer);};
   }
-  return {prepare,open,startCleanup};
+  return {prepare,open,byTask,startCleanup};
 }
