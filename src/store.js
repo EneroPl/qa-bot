@@ -81,7 +81,7 @@ function storedReport(dir,meta) {
   }};
 }
 
-export function store(state) {
+export function store(state, journals) {
   const reports = new Map(), pending = new Map();
   const digits = /^[1-9]\d{0,9}$/;
   for (const rid of dirs(state.root, digits)) {
@@ -108,7 +108,7 @@ export function store(state) {
   }
   const index=bugIndex(state,{list,get,has:id=>reports.has(id)});
   index.rebuild();
-  async function publish(id, fingerprint, input, files, sample, entry) {
+  async function publish(id, fingerprint, input, files, {sample,entry,user}={}) {
     const { task, release } = entry ?? sample ?? resolve(state, input);
     const report = entry ? descriptionReport(entry,input) : normalize(input, task, release, id, files);
     const compiled = prepare(report);
@@ -121,6 +121,7 @@ export function store(state) {
     await mkdir(parent, { recursive: true });
     const tmp = await mkdtemp(join(parent, '.writing-'));
     try {
+      if(user!=null) journals?.prepare(tmp,id,user);
       await mkdir(join(tmp, 'media'));
       for (const [name,bytes] of new Map([...files.values()].map(f => [f.name, f.bytes]))) {
         await writeFile(join(tmp,'media',name), bytes);
@@ -156,13 +157,13 @@ export function store(state) {
     const attachments = [...files].map(([name, f]) => [name, f.name]).sort();
     const fingerprint = digest(JSON.stringify([input,attachments]));
     const id = requestId(user, key || fingerprint);
-    return once(id,fingerprint,()=>publish(id,fingerprint,input,files));
+    return once(id,fingerprint,()=>publish(id,fingerprint,input,files,{user}));
   }
   function backfill(body,params) {
     const input=facts(body);
     if(params) index.checkTarget(params,input.bug);
     const id=input.revision, fingerprint=digest(JSON.stringify(input));
-    return once(id,fingerprint,()=>publish(id,fingerprint,input,new Map(),null,index.resolve(input)));
+    return once(id,fingerprint,()=>publish(id,fingerprint,input,new Map(),{entry:index.resolve(input)}));
   }
   async function ensureSample() {
     const asset=name=>new URL('./demo/'+name,import.meta.url);
@@ -177,7 +178,7 @@ export function store(state) {
       reports.set(id,storedReport(dir,meta));
       return id;
     }
-    return publish(id,fingerprint,input,files,sample);
+    return publish(id,fingerprint,input,files,{sample});
   }
   return { list, get, save, index, backfill, ensureSample, receipt: (user,key) => get(requestId(user,key)).meta.id };
 }

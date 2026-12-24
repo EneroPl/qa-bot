@@ -22,9 +22,9 @@ const list = v => {
 const record = data => data && typeof data === 'object' && !Array.isArray(data);
 const androidVersion = key => key==='a14' ? '14' : key==='a16' ? '16' : '';
 const family = key => androidVersion(key) ? 'android' : key;
-const systemFields = ['model','os','osVersion','browser','browserVersion','appVersion','build',
+export const systemFields = ['model','os','osVersion','browser','browserVersion','appVersion','build',
   'environment','backendEnvironment','branch','locale'];
-function systemInfo(value) {
+export function systemInfo(value) {
   check(record(value) && ['pc','mobile','android','ios','backend','unknown'].includes(family(value.platform))
     && ['desktop','phone','tablet','server','unknown'].includes(value.deviceType),
   'Проверь platform и deviceType в systems бага.');

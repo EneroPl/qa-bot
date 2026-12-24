@@ -28,6 +28,14 @@ async function body(req, limit) {
 function parse(value) {
   try { return JSON.parse(value); } catch { throw new Problem(400,'Нужен JSON.'); }
 }
+async function journalPayload(req) {
+  const type=req.headers['content-type']??'';
+  check(/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(type)
+    && !req.headers['content-encoding'],'Для QA Journal нужен JSON в UTF-8.',415);
+  const bytes=await body(req,512*1024);
+  try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
+  catch {throw new Problem(422,'Проверь формат JSON и кодировку UTF-8.');}
+}
 async function payload(req) {
   const type = req.headers['content-type'] ?? '';
   if (/^application\/json\b/i.test(type)) return [parse(await body(req, MB)), new Map()];
@@ -134,7 +142,7 @@ export function httpServer(app) {
 
     // The stats session is disjoint from report sessions, even if the cookie is copied.
     const page = path.match(/^\/r\/([a-f0-9]{32})\/(.*)$/);
-    let user;
+    let user,bearer;
     if (get && page) {
       const key = req.headers.cookie?.split(/;\s*/).find(v => v.startsWith(cookie+'='))?.slice(cookie.length+1);
       if(path.startsWith(statsPath)){
@@ -152,7 +160,8 @@ export function httpServer(app) {
     } else {
       const match = req.headers.authorization?.match(/^Bearer (qa_[\w-]+)$/);
       check(match, 'Требуется QA Kit.',401);
-      user = state.authenticate(match[1]);
+      bearer=match[1];
+      user = state.authenticate(bearer);
     }
     if (path === '/api/requests/unreported') {
       const params=new URL(req.url,origin).searchParams;
@@ -188,6 +197,33 @@ export function httpServer(app) {
     }));
     const receipt = path.match(/^\/api\/requests\/([\w-]{12,100})$/);
     if (get && receipt) return send({id:store.receipt(user,receipt[1])});
+    // Only the authenticated API has this route. Browser sessions and report
+    // tickets cannot be used even by the author to read the private directory.
+    const journal=path.match(/^\/api\/reports\/([a-f0-9]{32})\/journals(?=\/|$)(.*)$/);
+    if(journal){
+      const [,id,suffix]=journal;
+      const access=app.journals.open(store,user,id);
+      const target=suffix.match(/^(?:\/([a-f0-9]{16})(\/reviews)?)?$/);
+      check(target,'Маршрут не найден.',404);
+      const [,run,reviews]=target;
+      const params=new URL(req.url,origin).searchParams;
+      check(!params.size || (get && run),'Фильтры доступны только при чтении прогона или разборов.');
+      if(get){
+        if(!run)return send(access.list());
+        return send(reviews?access.reviews(run,params):access.get(run,params));
+      }
+      check(!run || reviews,'Прогон нельзя изменить.',405);
+      check(uploads<2,'Повтори отправку позже.',429);
+      uploads++;
+      try{
+        const doc=await journalPayload(req);
+        const key=req.headers['idempotency-key'];
+        // The user may have revoked the device during a slow upload.
+        const current=app.journals.open(store,state.authenticate(bearer),id);
+        const result=reviews?current.review(run,doc,key):current.save(doc,key);
+        return send(result.body,result.status);
+      }finally{uploads--;}
+    }
     const match = page ?? path.match(/^\/api\/reports\/([a-f0-9]{32})(?:\/(.*))?$/);
     check(match,'Маршрут не найден.',404);
     const [,id,part] = match;
