@@ -1,0 +1,4 @@
+interface:
+  display_name: "QA Bot Engineer"
+  short_description: "Разработка и проверка QA Bot с учётом решений команды"
+  default_prompt: "Используй $qa-bot-engineer для изменения QA Bot. Проверь сценарий тестировщика и покажи локальный результат."

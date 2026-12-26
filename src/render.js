@@ -3,6 +3,9 @@ import { planfixEnvironment } from './configuration.js';
 
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 const icons = {
+  web: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z',
+  phone: 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18.5h2',
+  desktop: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM12 17v4M8 21h8',
   fixed: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
   bug: 'M8 4 6 2m10 2 2-2M7 9a5 5 0 0 1 10 0M6 9h12v6a6 6 0 0 1-12 0zM12 13v8M3 7l3 3m15-3-3 3M2 14h4m12 0h4M3 21l4-4m14 4-4-4',
   design: 'm4 16 12-12q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 6l4 4M4 16l4 4',
@@ -16,6 +19,87 @@ const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ico
 const headings = { bug:'Баги', fixed:fixedHeading };
 const recipients = { design:'Дизайнеру', developer:'Разработчику' };
 const field = ([title,value,key]) => `<div class="field"${key ? ` data-field="${key}"` : ''}><b>${h(title)}</b><p>${h(value)}</p></div>`;
+
+const verdicts = new Map([
+  ['исправлен','pass'],['не повторяется','pass'],['pass','pass'],['fixed','pass'],
+  ['повторяется','fail'],['повторно открыт','fail'],['fail','fail'],['reopened','fail'],
+  ['частично исправлен','partial'],['заблокирован','blocked'],['blocked','blocked'],['partial','partial'],
+]);
+
+function retestVerdict(item) {
+  if(!item.retests?.length){
+    return item.history?.length ? ['Нет итога','unknown','Сохранился только текст истории ретестов'] :
+      ['Без ретеста','unknown','В этом отчёте нет результатов ретеста'];
+  }
+  // A newer run supersedes only the same configuration. An unindexed legacy
+  // result can resolve a target only when its platform identifies it uniquely.
+  const targets=[...(item.systems??[])];
+  const matches=(s,p)=>s.platform===p || (s.platform==='android' && s.osVersion &&
+    p==='a'+s.osVersion.split('.')[0]);
+  for(const platform of item.platforms??[]){
+    if(!targets.some(s=>matches(s,platform)))targets.push({platform});
+  }
+  const latest=new Map();
+  targets.forEach((s,i)=>{if(s.platform!=='unknown')latest.set(i,null);});
+  for(const row of item.retests){
+    let key=row.systemIndex;
+    if(key===undefined){
+      const indices=targets.flatMap((s,i)=>matches(s,row.platform)?[i]:[]);
+      key=indices.length===1 ? indices[0] : row.platform;
+    }
+    latest.set(key,verdicts.get(row.status.toLowerCase()));
+  }
+  const results=[...latest.values()];
+  if(results.some(v=>v==='fail'||v==='partial'))
+    return ['Не принят','fail','Баг повторяется или исправлен лишь частично'];
+  if(results.includes('blocked'))
+    return ['Заблокирован','blocked','Есть заблокированные проверки'];
+  if(results.some(v=>v!=='pass'))
+    return ['Не завершён','partial','Ретест завершён не на всех конфигурациях'];
+  return ['Принят','pass','Исправление подтверждено на всех проверяемых конфигурациях'];
+}
+
+function retestCard(item,row,proof) {
+  const {platform,status,build,time,systemIndex}=row;
+  const original=item.systems?.[systemIndex];
+  const system=proof?.system?.platform===(original?.platform??platform) ? proof.system : original;
+  const parts=(...values)=>values.filter(v=>typeof v==='string' && v.trim()).join(' ');
+  const browser=parts(system?.browser,system?.browserVersion);
+  const os=parts(system?.os,system?.osVersion);
+  const title=label(platform);
+  const config=[...new Set([browser,parts(system?.model),os].filter(v=>v && v!==title))].join(' · ');
+  const ref=Number.isInteger(systemIndex) ? 'Конфигурация №'+(systemIndex+1) : '';
+  const meta=[config||ref,time].filter(Boolean).join(' · ');
+  const symbol=platform==='pc'?'desktop':platform==='backend'?'developer':
+    /^(android|a\d+|ios|app)$/.test(platform)?'phone':platform==='unknown'?'retest':'web';
+  const tone=verdicts.get(status.toLowerCase())??'';
+  const {occurrences,attempts}=proof??{};
+  const rate=Number.isSafeInteger(occurrences) && Number.isSafeInteger(attempts) &&
+    attempts>0 && occurrences>=0 && occurrences<=attempts ? occurrences+' из '+attempts : '';
+  let note=row.note??'';
+  // QA Kit appends this exact sentence to the note for text-only readers.
+  const suffix='Проявления — '+rate+'.';
+  if(rate && note.endsWith(suffix))note=note.slice(0,-suffix.length).trimEnd();
+  return `<li class="run-card">
+    <div class="run-head"><div class="run-name" title="${h(ref)}"><b>${icon(symbol)}${h(title)}</b>${meta?`<span>${h(meta)}</span>`:''}</div><span class="result ${tone}">${h(status)}</span></div>
+    ${note?`<p>${h(note)}</p>`:''}
+    ${rate||build?`<dl>${rate?`<div><dt>Проявления</dt><dd class="run-rate">${rate}</dd></div>`:''}${build?`<div><dt>Сборка</dt><dd>${h(build)}</dd></div>`:''}</dl>`:''}
+  </li>`;
+}
+
+function retestList(item) {
+  const rows=item.retests;
+  const proof=new Map();
+  if(Array.isArray(item.retestEvidence)){
+    for(const entry of item.retestEvidence)if(Number.isInteger(entry?.index))proof.set(entry.index,entry);
+  }
+  const history=Array.isArray(item.history)?item.history:[];
+  const cards=Array.isArray(rows) && rows.length ? rows.map((row,i)=>retestCard(item,row,proof.get(i))) :
+    history.filter(Boolean).map(value=>`<li class="run-card"><p>${h(value)}</p></li>`);
+  if(!cards.length)return '';
+  return `<div class="run-history"><h3>Ретесты <small>${cards.length}</small></h3>
+    <ol>${cards.join('')}</ol></div>`;
+}
 
 function card(item, i, section, builds) {
   const { common, variants } = section;
@@ -43,13 +127,19 @@ function card(item, i, section, builds) {
       ${common.map(field).join('')}${body}${section.facts.map(field).join('')}${media}
     </article>`;
   }
+  const history=retestList(item);
+  const facts=section.facts.filter(([name])=>name!=='Ретесты');
+  const [verdict,tone,reason]=retestVerdict(item);
   return `<details data-item="${i}" data-kind="${item.kind}"><summary>
     <span class="code">${h(item.id)}</span><strong>${h(item.title)}</strong>
-    ${item.priority ? `<span class="priority" title="${h(item.severity)}">${h(item.priority)}</span>` : ''}
+    <span class="bug-tags">
+      ${item.priority ? `<span class="priority" title="${h(item.severity)}">${h(item.priority)}</span>` : ''}
+      <span class="result bug-verdict ${tone}" title="${reason}">${verdict}</span>
+    </span>
     ${icon('down')}</summary>
     <div class="inner">
-      <article>${common.map(field).join('')}${body}${section.facts.map(field).join('')}</article>
-      ${media}
+      <article>${common.map(field).join('')}${body}${facts.map(field).join('')}${history}</article>
+      ${history && media ? '<h3 class="run-media">Материалы бага</h3>' : ''}${media}
       ${section.group==='fixed' ? '' : `<footer><button data-copy data-environment="${h(JSON.stringify(planfixEnvironment(item,builds)))}">${icon('copy')}Скопировать в Planfix</button></footer>`}
     </div></details>`;
 }

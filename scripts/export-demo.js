@@ -32,9 +32,10 @@ if(evidence) {
   const bug=facts.issues[1];
   bug.environment='Веб · develop';
   bug.systems=['Chrome','Firefox'].map(browser=>({...bug.systems[0],browser}));
+  bug.retestEvidence=[{index:0,attempts:3,occurrences:0}];
   facts.retests[0].systemIndex=0;
   facts.retests.push(
-    {bug:bug.id,platform:'pc',systemIndex:0,build:'web-42',status:'Исправлен',note:'Высота не меняется.'},
+    {bug:bug.id,platform:'pc',systemIndex:0,build:'web-42',status:'Исправлен',note:'Высота не меняется. Проявления — 0 из 3.'},
     {bug:bug.id,platform:'pc',systemIndex:1,build:'web-42',status:'Заблокирован',note:'Нет доступа к стенду.'});
   facts.checks[1].cells.pc={status:'partial',method:'e2e',detail:'Проверено в Chrome. Firefox недоступен.'};
   facts.checks.push({name:'Время в ответе сервера',cells:{backend:{status:'pass',method:'api',detail:'Возвращено новое время.'}}});

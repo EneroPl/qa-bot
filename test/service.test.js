@@ -241,6 +241,8 @@ test('API возвращает привязки ретеста. Старые с�
     const html=await (await fetch(server.origin+'/r/'+id+'/',{headers:{cookie:'qa='+entry.session}})).text();
     assert.match(html,/data-field="actual"/);
     assert.match(html,/data-copy data-environment="[^"]*Firefox/);
+    assert.match(html,/class="run-card"/);
+    assert.match(html,/class="result bug-verdict blocked"[^>]*>Заблокирован</);
     for(const page of [html,await get('report.md')]){
       for(const evidence of ['Открыть форму','Стенд 14','Firefox','Заблокирован','web-1','service-2','e2e'])assert(page.includes(evidence),evidence);
       assert.doesNotMatch(page,/PRIVATE|ПК/);
@@ -251,10 +253,13 @@ test('API возвращает привязки ретеста. Старые с�
   const save=(file,value)=>writeFileSync(join(dir,file),JSON.stringify(value));
   const read=file=>JSON.parse(readFileSync(join(dir,file),'utf8'));
   const meta=read('meta.json'),doc=read('report.json');
-  save('meta.json',{...meta,reportVersion:3});
   writeFileSync(join(dir,'index.html'),'Legacy');
-  await check(await local(t,root));
-  assert.equal(readFileSync(join(dir,'index.html'),'utf8'),'Legacy');
+  for(const reportVersion of [4,3]){
+    save('meta.json',{...meta,reportVersion});
+    await check(await local(t,root));
+    assert.equal(readFileSync(join(dir,'index.html'),'utf8'),'Legacy');
+    assert.deepEqual(read('report.json'),doc);
+  }
   delete meta.reportVersion;
   for(const field of ['branch','frontend','backend','retests'])delete doc[field];
   delete doc.checks[0].cells.mobile.method;

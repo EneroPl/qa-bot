@@ -109,11 +109,17 @@ async function fixedReport(browser) {
     assert(await $(fixed+' article').isHidden());
     await click(open+' summary');
     if(evidence){
+      assert.equal(await $(fixed+' summary .bug-verdict').innerText(),'Принят');
+      assert.equal(await $(open+' summary .bug-verdict').innerText(),'Заблокирован');
       assert.deepEqual(await $('.meta .build').allTextContents(),['Ветка — develop','Фронтенд — web-42','Бэкенд — api-17']);
       assert.deepEqual(await $('.matrix .method').allTextContents(),['e2e','api']);
-      const article=await $(open+' article').innerText();
-      assert.match(article,/Chrome.*Исправлен/);
-      assert.match(article,/Firefox.*Заблокирован/);
+      const cards=$(open+' .run-card');
+      assert.equal(await cards.count(),2);
+      assert.match(await cards.nth(0).innerText(),/Chrome[\s\S]*Исправлен/);
+      assert.match(await cards.nth(1).innerText(),/Firefox[\s\S]*Заблокирован/);
+      const [first,second]=await cards.evaluateAll(rows=>rows.map(el=>el.getBoundingClientRect()));
+      assert(phone?second.top>=first.bottom:second.left>=first.right);
+      assert.equal((await $(open+' .run-card .run-rate').allTextContents()).join('|'),'0 из 3');
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       const download=page.waitForEvent('download');
       await click('.bar a[download]');

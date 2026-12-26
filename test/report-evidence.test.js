@@ -126,6 +126,78 @@ test('Индекс 0 сохраняется. Перестановка конфи
   assert.doesNotMatch(old.doc.items[0].history[0],/Firefox|Chrome/);
 });
 
+test('Ретесты отображаются по прогонам своего бага, с конфигурацией, временем и числом проявлений',()=>{
+  const bugs=[{...issue,systems:[system('mobile',{browser:'Chrome',browserVersion:'159'})],
+    retestEvidence:[{index:1,occurrences:0,attempts:3},{index:0,occurrences:3,attempts:3}]},
+    {...issue,id:'B2',retestEvidence:[{index:0,occurrences:1,attempts:5}]}];
+  const row={bug:'B1',platform:'mobile',systemIndex:0,status:'Повторяется',time:'12:30',
+    build:'build <A>',note:'Сетка сдвинулась. Проявления — 3 из 3.'};
+  const retests=[row,{bug:'B2',platform:'ios',status:'Частично исправлен',note:'Иной случай.'},
+    {...row,status:'Исправлен',note:'Время сохранилось. Проявления — 0 из 3.',build:'build B'}];
+  const {doc,html,md}=compile(issue,{issues:bugs,retests});
+  const cards=html.split('<li class="run-card">').slice(1).map(s=>s.split('</li>')[0]);
+  assert.equal(cards.length,3);
+  assert.match(cards[0],/Мобильный веб.*Chrome 159.*12:30.*result fail.*Повторяется/);
+  assert.match(cards[0],/Сетка сдвинулась[\s\S]*3 из 3[\s\S]*build &lt;A&gt;/);
+  assert.match(cards[1],/result pass[\s\S]*0 из 3[\s\S]*build B/);
+  assert.match(cards[2],/iOS.*result partial[\s\S]*Иной случай[\s\S]*1 из 5/);
+  assert.doesNotMatch(cards[2],/Chrome|Сборка|build B/);
+  assert.doesNotMatch(html,/Проявления —|<A>/);
+  assert.equal(html.split('Сетка сдвинулась.').length,2);
+  assert.deepEqual(doc.retests,retests);
+  assert.match(md,/Сетка сдвинулась\. Проявления — 3 из 3\./);
+});
+
+test('Нет вымышленных результатов, история старых отчётов и произвольные заметки сохраняются',()=>{
+  const {doc,html}=compile(issue);
+  assert.doesNotMatch(html,/run-history|run-card/);
+  const item=doc.items[0];
+  delete item.retests;
+  item.history=['Первый прогон · <script>','Второй прогон'];
+  const legacy=render(doc,prepare(doc).sections);
+  assert.equal(legacy.match(/class="run-card"/g).length,2);
+  assert.match(legacy,/Первый прогон · &lt;script&gt;/);
+  assert.doesNotMatch(legacy,/run-rate|run-head/);
+  const record={bug:'B1',platform:'pc',status:'Не проверен',note:'Уточнить. Проявления — 2 из 3.'};
+  const {html:incomplete}=compile({...issue,retestEvidence:[{index:0,attempts:1,occurrences:2}]},
+    {retests:[record]});
+  assert.doesNotMatch(incomplete,/run-rate/);
+  assert.match(incomplete,/Уточнить. Проявления — 2 из 3\./);
+});
+
+test('Итог в заголовке бага учитывает последний ретест каждой конфигурации отдельно',()=>{
+  const bug={...issue,priority:'P2',systems:['Chrome','Firefox'].map(browser=>system('pc',{browser}))};
+  const row=(status,systemIndex)=>({bug:bug.id,platform:'pc',status,systemIndex});
+  const pass=row('Исправлен',0),other=row('Исправлен',1),fail=row('Повторяется',1);
+  const verdict=(...retests)=>{
+    const {html}=compile(bug,{retests});
+    const summary=html.match(/<summary>([\s\S]*?)<\/summary>/)[1];
+    assert.match(summary,/class="priority"[^>]*>P2</);
+    return summary.match(/class="result bug-verdict [a-z]+"[^>]*>([^<]+)</)[1];
+  };
+  assert.equal(verdict(),'Без ретеста');
+  assert.equal(verdict(pass),'Не завершён');
+  assert.equal(verdict(pass,fail),'Не принят');
+  assert.equal(verdict(fail,pass),'Не принят');
+  assert.equal(verdict(fail,pass,other),'Принят');
+  assert.equal(verdict(pass,other,row('Повторно открыт',0)),'Не принят');
+  assert.equal(verdict(pass,row('Частично исправлен',1)),'Не принят');
+  assert.equal(verdict(pass,row('Заблокирован',1)),'Заблокирован');
+  assert.equal(verdict(pass,row('Не проверен',1)),'Не завершён');
+  assert.equal(verdict(pass,row('Новый статус',1)),'Не завершён');
+  assert.equal(verdict({bug:'B1',platform:'pc',status:'Исправлен'}),'Не завершён');
+});
+
+test('Ретесты без индексов учитывают платформы бага, версии Android и отдельные баги',()=>{
+  const bugs=[{...issue,systems:[system('a14'),system('a16')]},
+    {...issue,id:'B2',platforms:['pc','ios']},{...issue,id:'B3',platforms:['pc']}];
+  const row=(bug,platform,status='Исправлен')=>({bug,platform,status});
+  const retests=[row('B1','a14'),row('B2','pc'),row('B3','pc','Повторяется'),row('B1','a16'),row('B3','pc')];
+  const {html}=compile(issue,{issues:bugs,retests});
+  assert.deepEqual([...html.matchAll(/class="result bug-verdict [a-z]+"[^>]*>([^<]+)</g)].map(m=>m[1]),
+    ['Принят','Не завершён','Принят']);
+});
+
 test('Индекс относится к текущему багу и согласован с платформой и версией Android',()=>{
   const issues=[{...issue,systems:[system('android',{osVersion:'14.1'}),system('a16')]},
     {...issue,id:'B2',systems:[system('ios')]}];

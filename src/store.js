@@ -47,7 +47,7 @@ function counts(items) {
 }
 
 // Rebuild legacy views on demand. Never rewrite published reports or their media.
-const reportVersion=4;
+const reportVersion=5;
 function storedReport(dir,meta) {
   if(meta.reportVersion>=reportVersion && meta.fixedBugs!=null)return {dir,meta};
   const document=join(dir,'report.json');
@@ -58,7 +58,7 @@ function storedReport(dir,meta) {
     } catch { /* Preserve the original counts if the document is unavailable. */ }
   }
   return {dir,meta,view(part) {
-    // Version 4 only changes the HTML. Keep serving the existing data and retest templates.
+    // Versions 4 and 5 only change HTML. Keep the saved data and retest templates.
     if(part!=='index.html' && (meta.reportVersion>=3 || meta.planfixId)){
       return part.endsWith('.json') ? read(join(dir,part)) : readFileSync(join(dir,part),'utf8');
     }
